@@ -1,0 +1,4 @@
+node_modules/
+lib/_body.js
+*.log
+.DS_Store
