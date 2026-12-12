@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "private": true,
   "type": "module",
-  "description": "DSH 插件：在「模型选择」按钮旁显示当前 provider 的剩余额度圆环",
+  "description": "DSH 插件：显示模型费用倍率与当前 provider 的剩余额度",
   "main": "./lib/index.js",
   "exports": {
     ".": "./lib/index.js",

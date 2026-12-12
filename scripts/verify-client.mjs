@@ -16,7 +16,7 @@ function makeElement(type, props) {
 }
 const reactStub = {
   useState: init => [typeof init === 'function' ? init() : init, () => {}],
-  useEffect: () => {},
+  useEffect: fn => fn(),
   useMemo: fn => fn(),
   useRef: value => ({ current: value }),
   createElement: makeElement,
@@ -36,10 +36,25 @@ const stubs = {
 let registered = null
 const fakeRequire = name => stubs[name] || {}
 const originalFetch = globalThis.fetch
-let verifyFetchCalls = 0
-globalThis.fetch = async () => {
-  verifyFetchCalls++
-  return { ok: false, status: 503, json: async () => ({}) }
+const verifyFetchUrls = []
+globalThis.fetch = async (url) => {
+  verifyFetchUrls.push(String(url))
+  if (String(url).startsWith('/api/quota-ring/models')) {
+    return { ok: true, status: 200, json: async () => ({ data: [
+      { id: 'Qwen4-Max', credits: 'x0.4 credits', pricing: { input: 1.4 } },
+      { id: 'MiniMax-M4', credits: 'x0', pricing: null },
+      { id: 'DeepSeek-Flash', credits: '', pricing: null },
+    ] }) }
+  }
+  if (String(url) === '/api/quota-ring/balance') {
+    return { ok: true, status: 200, json: async () => ({
+      ok: true, provider: 'bohrium', kind: 'plan', ratio: 0.98,
+      remainingPercent: 98, expiresAt: '2027-01-10T00:00:00Z', fetchedAt: Date.now(),
+    }) }
+  }
+  return { ok: true, status: 200, json: async () => ({ providers: {
+    qoder: { remaining: 98, total: 100, ratio: 0.98, updatedAt: Date.now(), stale: false },
+  } }) }
 }
 globalThis.window = {
   __ModuleLoader__: {
@@ -63,9 +78,13 @@ const ctx = {
     register(spec, component) { render = component },
   },
 }
-registered.mod.apply(ctx)
+const dispose = registered.mod.apply(ctx)
 assert.equal(typeof render, 'function')
 console.log('✓ 插槽注册')
+
+// The harness executes effects but not a React renderer. Let those effects'
+// promises settle, then inspect the resulting labels explicitly.
+for (let i = 0; i < 12; i++) await Promise.resolve()
 
 function walk(node, acc) {
   if (node == null || node === false) return
@@ -93,22 +112,8 @@ function walk(node, acc) {
   walk(props.children, acc)
 }
 
-const base = {
-  status: 'ok', remaining: null, total: null, ratio: 0.98,
-  balance: null, photon: null, expiresAt: '2027-01-10T00:00:00Z', updatedAt: Date.now(),
-}
-const snapshots = new Map([['qoder', base]])
-const store = {
-  get: id => snapshots.get(id.toLowerCase()),
-  subscribe: () => () => {},
-  refresh: () => Promise.resolve(),
-  start() {},
-  stop() {},
-}
-
-// Replace the closure-created store through the existing store prototype for
-// verification: this assertion suite also loads source directly to avoid any
-// fetch side effects in the bundled apply().
+// Source-level composition and the production store are exercised through
+// the built bundle above, not through a mocked model-label implementation.
 const source = readFileSync(resolve(root, 'src/client/index.jsx'), 'utf8')
 assert.match(source, /placement = 'trigger'/)
 assert.match(source, /bohriumProviderIds/)
@@ -130,21 +135,40 @@ function inspect(placement) {
 
 for (const placement of ['trigger', 'menu', 'option']) {
   const value = inspect(placement)
-  assert.equal(value.status, 'loading', 'offline apply starts with loading, no network required')
-  assert.match(value.title, /查询中…/)
+  assert.equal(value.status, 'ok')
+  assert.match(value.title, /98%/)
+  assert.equal(value.text.match(/·x0/g)?.length, 1, 'existing suffix must not duplicate')
   if (placement === 'option') {
-    assert.equal(value.text, 'MiniMax-M4·x0', 'options must not add ellipsis or a percentage')
+    assert.equal(value.text, 'MiniMax-M4·x0', 'options keep only the ring after the name')
     assert.ok(value.ariaLabel, 'icon-only option needs an accessible name')
   } else {
-    assert.match(value.text, /…/, 'selected placements show loading progress')
+    assert.match(value.text, /98%/, 'selected placements retain compact quota')
   }
 }
-console.log('✓ 三种 placement：模型名保留、选中态有紧凑信息、option 不重复')
+console.log('✓ 三种 placement：名称、倍率、额度与可访问描述')
+
+function inspectModel(id, name) {
+  const acc = { text: '', ring: null, status: null, title: '', ariaLabel: '', svgTitle: '' }
+  walk(render({ provider: { id: 'qoder', name: 'Qoder' }, model: { id, name }, placement: 'trigger' }), acc)
+  return acc.text
+}
+assert.equal(inspectModel('Qwen4-Max', 'Qwen4-Max'), 'Qwen4-Max·x0.498%')
+assert.equal(inspectModel('Qwen4-Max', 'Qwen4-Max·x0.4'), 'Qwen4-Max·x0.498%')
+assert.equal(inspectModel('MiniMax-M4', 'MiniMax-M4'), 'MiniMax-M4·x098%')
+assert.equal(inspectModel('DeepSeek-Flash', 'DeepSeek-Flash·x9.9'), 'DeepSeek-Flash98%',
+  'native empty credits must remove the stale configured suffix')
+assert.equal(inspectModel('Unknown-Model', 'Unknown-Model·x9.9'), 'Unknown-Model·x9.998%',
+  'unknown model must preserve the configured fallback')
+console.log('✓ 原生倍率追加、去重、x0 与未知模型回退')
 
 // Test actual successful/stale/failure presentations using the pure formatter
 // that the component uses; store.test.js independently covers its production
 // source integration and reconciliation.
 const { formatQuota } = await import(resolve(root, 'src/client/quota-format.js'))
+const base = {
+  status: 'ok', remaining: null, total: null, ratio: 0.98,
+  balance: null, photon: null, expiresAt: '2027-01-10T00:00:00Z', updatedAt: Date.now(),
+}
 const success = formatQuota('qoder', base, 'trigger')
 assert.equal(success.compact, '98%')
 assert.match(success.detail, /2027.*到期/)
@@ -157,7 +181,16 @@ assert.match(failed.detail, /自动重试/)
 assert.doesNotMatch(failed.detail, /0%/)
 console.log('✓ 比例、到期、过期与失败语义')
 
-assert.equal(verifyFetchCalls, 2, 'production apply must use the injected offline fetch')
+const modelReads = verifyFetchUrls.filter(url => url.startsWith('/api/quota-ring/models'))
+assert.deepEqual([...new Set(modelReads)].sort(), [
+  '/api/quota-ring/models?provider=qoder',
+  '/api/quota-ring/models?provider=trae',
+  '/api/quota-ring/models?provider=workbuddy',
+  '/api/quota-ring/models?provider=workbuddy-intl',
+])
+assert.ok(verifyFetchUrls.some(url => url.endsWith('/v1/quota')))
+assert.ok(verifyFetchUrls.includes('/api/quota-ring/balance'))
+if (typeof dispose === 'function') dispose()
 globalThis.fetch = originalFetch
 console.log('✓ 离线 fetch 受控，不读取真实网关')
 

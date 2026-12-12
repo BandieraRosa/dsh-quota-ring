@@ -20,8 +20,9 @@
  * trigger / menu 显示圆环与紧凑读数，option 只显示圆环，避免同 provider
  * 的多个模型重复一遍百分比，降低菜单里的视觉噪声。
  */
-import { QuotaRing } from './QuotaRing.jsx'
+import { ModelLabel } from './ModelLabel.jsx'
 import { createQuotaStore } from './store.js'
+import { createPricingStore } from './pricing-store.js'
 
 export const inject = ['slots']
 
@@ -29,28 +30,28 @@ export function apply(ctx, config = {}) {
   const store = createQuotaStore({
     bohriumProviderIds: [config.provider || 'bohrium'],
   })
+  const pricingStore = createPricingStore()
 
   ctx.slots.inject('conversation.input.model.label', () =>
     ctx.slots.register(
       { name: 'conversation.input.model.label' },
       ({ provider, model, placement = 'trigger' }) => (
-        <span style={{
-          display: 'inline-flex', alignItems: 'center', maxWidth: '100%',
-          minWidth: 0, verticalAlign: 'middle',
-        }}>
-          <span translate="no" style={{
-            minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}>
-            {model.name}
-          </span>
-          <QuotaRing providerId={provider.id} providerName={provider.name} store={store} placement={placement} />
-        </span>
+        <ModelLabel
+          provider={provider}
+          model={model}
+          placement={placement}
+          store={store}
+          pricingStore={pricingStore}
+        />
       ),
     ),
   )
 
   // 页面可见时轮询，隐藏时暂停；插件卸载时释放 timer 和监听器。
   store.start()
-  return () => store.stop()
+  pricingStore.start()
+  return () => {
+    store.stop()
+    pricingStore.stop()
+  }
 }
