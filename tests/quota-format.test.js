@@ -56,6 +56,18 @@ test('loading, unavailable, and unsupported have distinct accessible copy', () =
     'unknown：未接入额度查询')
 })
 
+test('remaining and total also drive the ring when ratio is omitted', () => {
+  const value = format({ ...base, remaining: 10, total: 100 })
+  assert.equal(value.compact, '10%')
+  assert.equal(value.fillRatio, 0.1)
+})
+
+test('an out-of-range timestamp cannot crash model-selector rendering', () => {
+  const value = format({ ...base, ratio: 0.98, updatedAt: Number.MAX_VALUE })
+  assert.equal(value.compact, '98%')
+  assert.doesNotMatch(value.detail, /更新/)
+})
+
 test('model options avoid repeating the compact percentage', () => {
   const value = format({ ...base, ratio: 0.4 }, 'option')
   assert.equal(value.compact, null)

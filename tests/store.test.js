@@ -524,3 +524,47 @@ test('a transport that ignores abort cannot reject later or overwrite the timed-
   assert.deepEqual(store.get('qoder'), empty('unavailable'))
 })
 
+test('timeout also covers a response body that never finishes parsing', async (t) => {
+  const body = deferred()
+  const { store, timers } = setup({
+    gateway: response({ providers: { qoder: quota(80, 100, 0.8, 8_000) } }),
+    bohrium: [
+      { ok: true, status: 200, json: () => body.promise },
+      response(plan(0.6, 6_000)),
+    ],
+  })
+  t.after(() => store.stop())
+
+  const first = store.refresh()
+  await flush()
+  assert.equal(store.get('qoder').status, 'ok')
+  assert.equal(store.get('bohrium').status, 'loading')
+
+  timers.runAllTimeouts()
+  // Let promise rejection/finally callbacks drain before asserting; otherwise
+  // a fixed microtask-only race can report a correct implementation as stuck.
+  await new Promise(resolve => setImmediate(resolve))
+  await flush()
+  assert.equal(timers.timeouts.size, 0, 'response-body timeout must release inflight')
+  assert.deepEqual(store.get('bohrium'), empty('unavailable'))
+  assert.equal(store.get('qoder').status, 'ok')
+
+  await store.refresh()
+  assert.equal(store.get('bohrium').ratio, 0.6)
+  body.reject(new Error('body stream failed after timeout'))
+  await flush()
+  assert.equal(store.get('bohrium').ratio, 0.6)
+})
+
+test('remembers a customized Bohrium provider even when its first request fails', async (t) => {
+  const { store } = setup({
+    gateway: response({ providers: {} }),
+    bohrium: response({ ok: false, error: 'missing_key', provider: 'alternate' }),
+  }, { bohriumProviderIds: ['alternate'] })
+  t.after(() => store.stop())
+
+  await store.refresh()
+  assert.deepEqual(store.get('alternate'), empty('unavailable'))
+  assert.deepEqual(store.get('bohrium'), empty('unsupported'))
+})
+

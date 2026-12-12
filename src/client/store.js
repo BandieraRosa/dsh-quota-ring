@@ -45,10 +45,6 @@ function timestampOrNull(value) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
 }
 
-function sourceFor(providerId) {
-  return String(providerId).toLowerCase() === 'bohrium' ? 'bohrium' : 'gateway'
-}
-
 export function createQuotaStore(options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch
   const now = options.now || Date.now
@@ -62,6 +58,8 @@ export function createQuotaStore(options = {}) {
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
 
   const byProvider = new Map()
+  const bohriumProviders = new Set((options.bohriumProviderIds || ['bohrium'])
+    .map(id => String(id).toLowerCase()))
   const listeners = new Set()
   const sources = {
     gateway: { status: 'loading' },
@@ -99,14 +97,20 @@ export function createQuotaStore(options = {}) {
       }, timeoutMs)
     })
 
-    const pendingFetch = Promise.resolve()
-      .then(() => fetchImpl(url, { ...init, signal: controller.signal }))
-    // Consume abort-ignoring transport failures. Promise.race observes the
-    // settlement but a losing rejection is otherwise unhandled on Node.js.
-    pendingFetch.catch(() => {})
+    const pendingResponse = Promise.resolve().then(async () => {
+      const response = await fetchImpl(url, { ...init, signal: controller.signal })
+      if (!response.ok) throw new Error('HTTP ' + response.status)
+      // Keep the same timeout alive through the complete body read. Headers
+      // arriving is not success: a stalled response stream must not pin the
+      // provider at loading or hold inflight forever.
+      return response.json()
+    })
+    // Consume abort-ignoring transport/body failures that settle after the
+    // timeout has already won the race.
+    pendingResponse.catch(() => {})
 
     try {
-      const result = await Promise.race([pendingFetch, timeout])
+      const result = await Promise.race([pendingResponse, timeout])
       if (timedOut) throw new Error('quota request timed out')
       return result
     } finally {
@@ -119,9 +123,7 @@ export function createQuotaStore(options = {}) {
     const { baseURL, apiKey } = resolveGateway()
     const headers = { accept: 'application/json' }
     if (apiKey) headers.authorization = 'Bearer ' + apiKey
-    const res = await request(baseURL + '/quota', { headers, credentials: 'omit' })
-    if (!res.ok) throw new Error('HTTP ' + res.status)
-    const body = await res.json()
+    const body = await request(baseURL + '/quota', { headers, credentials: 'omit' })
     const providers = body && body.providers
     if (!providers || typeof providers !== 'object' || Array.isArray(providers)) {
       throw new Error('bad gateway payload')
@@ -147,12 +149,13 @@ export function createQuotaStore(options = {}) {
   }
 
   async function refreshBohrium() {
-    const res = await request(BALANCE_PATH, {
+    const body = await request(BALANCE_PATH, {
       headers: { accept: 'application/json' },
       credentials: 'same-origin',
     })
-    if (!res.ok) throw new Error('HTTP ' + res.status)
-    const body = await res.json()
+    if (body && typeof body.provider === 'string') {
+      bohriumProviders.add(body.provider.toLowerCase())
+    }
     if (!body || body.ok !== true) throw new Error('Bohrium quota unavailable')
     const id = String(body.provider || 'bohrium').toLowerCase()
     const updatedAt = timestampOrNull(body.fetchedAt) ?? now()
@@ -255,7 +258,9 @@ export function createQuotaStore(options = {}) {
       const id = String(providerId).toLowerCase()
       const entry = byProvider.get(id)
       if (entry) return publicSnapshot(entry)
-      const source = sources[sourceFor(id)]
+      const sourceName = byProvider.get(id)?.source
+        || (bohriumProviders.has(id) ? 'bohrium' : 'gateway')
+      const source = sources[sourceName]
       return empty(source.status === 'ok' ? 'unsupported' : source.status)
     },
     refresh: refreshOnce,

@@ -24,8 +24,10 @@ import { createQuotaStore } from './store.js'
 
 export const inject = ['slots']
 
-export function apply(ctx) {
-  const store = createQuotaStore()
+export function apply(ctx, config = {}) {
+  const store = createQuotaStore({
+    bohriumProviderIds: [config.provider || 'bohrium'],
+  })
 
   ctx.slots.inject('conversation.input.model.label', () =>
     ctx.slots.register(
@@ -47,6 +49,7 @@ export function apply(ctx) {
     ),
   )
 
-  // 面板可见时按固定节奏刷新（读本地接口，不会打到上游）
+  // 页面可见时轮询，隐藏时暂停；插件卸载时释放 timer 和监听器。
   store.start()
+  return () => store.stop()
 }

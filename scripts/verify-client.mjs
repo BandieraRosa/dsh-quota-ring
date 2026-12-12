@@ -35,6 +35,12 @@ const stubs = {
 
 let registered = null
 const fakeRequire = name => stubs[name] || {}
+const originalFetch = globalThis.fetch
+let verifyFetchCalls = 0
+globalThis.fetch = async () => {
+  verifyFetchCalls++
+  return { ok: false, status: 503, json: async () => ({}) }
+}
 globalThis.window = {
   __ModuleLoader__: {
     load({ id, factory }) {
@@ -105,7 +111,7 @@ const store = {
 // fetch side effects in the bundled apply().
 const source = readFileSync(resolve(root, 'src/client/index.jsx'), 'utf8')
 assert.match(source, /placement = 'trigger'/)
-assert.match(source, /createQuotaStore\(\)/)
+assert.match(source, /bohriumProviderIds/)
 
 function inspect(placement) {
   const out = render({
@@ -149,5 +155,9 @@ assert.equal(failed.compact, '—')
 assert.match(failed.detail, /自动重试/)
 assert.doesNotMatch(failed.detail, /0%/)
 console.log('✓ 比例、到期、过期与失败语义')
+
+assert.equal(verifyFetchCalls, 2, 'production apply must use the injected offline fetch')
+globalThis.fetch = originalFetch
+console.log('✓ 离线 fetch 受控，不读取真实网关')
 
 console.log('\n离线 UI 验证全部通过。')

@@ -18,7 +18,8 @@ function formatExpiry(value, locale, timeZone) {
 }
 
 function formatUpdatedAt(timestamp, now, locale) {
-  if (!finite(timestamp)) return null
+  const date = new Date(timestamp)
+  if (!finite(timestamp) || Number.isNaN(date.getTime())) return null
   const diff = timestamp - now
   const absSeconds = Math.round(Math.abs(diff) / 1000)
   const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
@@ -29,7 +30,7 @@ function formatUpdatedAt(timestamp, now, locale) {
   if (Math.abs(days) < 7) return formatter.format(days, 'day') + '更新'
   return new Intl.DateTimeFormat(locale, {
     year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(new Date(timestamp)) + ' 更新'
+  }).format(date) + ' 更新'
 }
 
 /**
@@ -69,9 +70,12 @@ export function formatQuota(providerId, data, placement = 'trigger', options = {
   })
   const parts = []
   let compact = null
+  const effectiveRatio = ratio ?? (remaining !== null && total !== null && total > 0
+    ? remaining / total
+    : null)
 
   if (remaining !== null && total !== null && total > 0) {
-    const percent = Math.round(Math.max(0, Math.min(1, ratio ?? remaining / total)) * 100)
+    const percent = Math.round(Math.max(0, Math.min(1, effectiveRatio)) * 100)
     compact = percent + '%'
     parts.push('剩余 ' + number.format(remaining) + ' / ' + number.format(total) + '（' + percent + '%）')
   } else if (ratio !== null) {
@@ -98,6 +102,6 @@ export function formatQuota(providerId, data, placement = 'trigger', options = {
   return {
     compact: showCompact ? compact : null,
     detail: who + '：' + parts.join(' · '),
-    fillRatio: ratio === null ? null : Math.max(0, Math.min(1, ratio)),
+    fillRatio: effectiveRatio === null ? null : Math.max(0, Math.min(1, effectiveRatio)),
   }
 }
