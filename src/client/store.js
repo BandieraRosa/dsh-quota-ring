@@ -1,164 +1,274 @@
 /**
- * 额度数据仓库：合并两个数据源。
+ * Provider quota snapshots from Agent2API and the Host-owned Bohrium proxy.
  *
- * 1. **Agent2API**（qoder / trae / workbuddy / workbuddy-intl）
- *    轮询本机 `GET /v1/quota`。该接口读的是网关侧已有的额度快照，
- *    不会触发上游查询，所以按秒级刷新也没压力。带 CORS，浏览器可直连。
- *
- * 2. **Bohrium**（直连上游，`bohrium`）
- *    上游 `billing/balance` **没有放 CORS**（预检 403），浏览器发不出去。
- *    改由插件 Host 半身注册的同源路由 `/api/quota-ring/balance` 代理，
- *    Key 不出 Host 进程。这里只跟同源的 DSH 说话。
- *
- * 两个源的结果统一成同一个形状：
- *   { remaining, total, ratio, updatedAt, stale, detail }
- * 其中 Bohrium 套餐只有百分比（ratio 有值、remaining/total 为 null），
- * 按量 Key 只有余额（ratio 为 null、detail 里给金额）。
+ * Each source owns its status independently: one failing source must not make
+ * another source's successful values look fresh, nor erase its own last good
+ * values. Formatting belongs to the presentation layer; this module keeps raw
+ * numbers, timestamps and an explicit freshness state.
  */
 
-/** 轮询间隔（毫秒）。 */
 const REFRESH_MS = 30_000
-
-/** Host 代理路由（同源，相对当前页面）。 */
+const REQUEST_TIMEOUT_MS = 10_000
 const BALANCE_PATH = '/api/quota-ring/balance'
 
-/**
- * 从 DSH 的 provider 配置里解析出 Agent2API 的 baseURL。
- * 所有 provider 共用同一个网关地址，取第一个即可。
- */
 function resolveGateway() {
   const cfg = globalThis.__DSH_QUOTA_RING_CONFIG__
   if (cfg && typeof cfg.baseURL === 'string') {
     return { baseURL: cfg.baseURL.replace(/\/$/, ''), apiKey: cfg.apiKey }
   }
-  // 回退：从页面同源推（DSH 与网关不同源时需显式配置）
   return { baseURL: 'http://127.0.0.1:3065/v1', apiKey: undefined }
 }
 
-export function createQuotaStore() {
-  /** providerId -> { remaining, total, ratio, updatedAt, stale, detail } */
+function empty(status) {
+  return {
+    status,
+    remaining: null,
+    total: null,
+    ratio: null,
+    balance: null,
+    photon: null,
+    expiresAt: null,
+    updatedAt: null,
+  }
+}
+
+function publicSnapshot(entry) {
+  const { source: _source, ...snapshot } = entry
+  return snapshot
+}
+
+function numberOrNull(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function timestampOrNull(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
+function sourceFor(providerId) {
+  return String(providerId).toLowerCase() === 'bohrium' ? 'bohrium' : 'gateway'
+}
+
+export function createQuotaStore(options = {}) {
+  const fetchImpl = options.fetchImpl || globalThis.fetch
+  const now = options.now || Date.now
+  const documentRef = options.documentRef
+    ?? (typeof document === 'undefined' ? null : document)
+  const setTimeoutImpl = options.setTimeoutImpl || globalThis.setTimeout
+  const clearTimeoutImpl = options.clearTimeoutImpl || globalThis.clearTimeout
+  const setIntervalImpl = options.setIntervalImpl || globalThis.setInterval
+  const clearIntervalImpl = options.clearIntervalImpl || globalThis.clearInterval
+  const refreshMs = options.refreshMs ?? REFRESH_MS
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
+
   const byProvider = new Map()
   const listeners = new Set()
+  const sources = {
+    gateway: { status: 'loading' },
+    bohrium: { status: 'loading' },
+  }
   let timer = null
   let inflight = null
+  let started = false
 
   function emit() {
     for (const fn of listeners) {
-      try { fn() } catch { /* 单个订阅者异常不影响其它 */ }
+      try { fn() } catch { /* One subscriber cannot break the others. */ }
     }
   }
 
-  function markAllStale() {
-    for (const v of byProvider.values()) v.stale = true
+  async function request(url, init) {
+    const controller = new AbortController()
+    let timedOut = false
+    let onAbort
+    const externalSignal = init.signal
+    if (externalSignal) {
+      onAbort = () => controller.abort()
+      if (externalSignal.aborted) controller.abort()
+      else externalSignal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    // A late fetch may still settle after timeout. Race it explicitly rather
+    // than relying only on AbortController, which a transport may ignore.
+    let timeoutId
+    const timeout = new Promise((_, reject) => {
+      timeoutId = setTimeoutImpl(() => {
+        timedOut = true
+        controller.abort()
+        reject(new Error('quota request timed out'))
+      }, timeoutMs)
+    })
+
+    const pendingFetch = Promise.resolve()
+      .then(() => fetchImpl(url, { ...init, signal: controller.signal }))
+    // Consume abort-ignoring transport failures. Promise.race observes the
+    // settlement but a losing rejection is otherwise unhandled on Node.js.
+    pendingFetch.catch(() => {})
+
+    try {
+      const result = await Promise.race([pendingFetch, timeout])
+      if (timedOut) throw new Error('quota request timed out')
+      return result
+    } finally {
+      clearTimeoutImpl(timeoutId)
+      if (externalSignal && onAbort) externalSignal.removeEventListener('abort', onAbort)
+    }
   }
 
-  /** 源 1：Agent2API 的 /v1/quota。 */
   async function refreshGateway() {
     const { baseURL, apiKey } = resolveGateway()
     const headers = { accept: 'application/json' }
     if (apiKey) headers.authorization = 'Bearer ' + apiKey
-
-    const res = await fetch(baseURL + '/quota', { headers, credentials: 'omit' })
+    const res = await request(baseURL + '/quota', { headers, credentials: 'omit' })
     if (!res.ok) throw new Error('HTTP ' + res.status)
     const body = await res.json()
     const providers = body && body.providers
-    if (!providers || typeof providers !== 'object') throw new Error('bad payload')
-    return Object.entries(providers).map(([id, v]) => [String(id).toLowerCase(), {
-      remaining: typeof v?.remaining === 'number' ? v.remaining : null,
-      total: typeof v?.total === 'number' ? v.total : null,
-      ratio: typeof v?.ratio === 'number' ? v.ratio : null,
-      updatedAt: typeof v?.updatedAt === 'number' ? v.updatedAt : null,
-      stale: v?.stale === true,
-      detail: null,
-    }])
+    if (!providers || typeof providers !== 'object' || Array.isArray(providers)) {
+      throw new Error('bad gateway payload')
+    }
+
+    return Object.entries(providers).map(([id, value]) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('bad provider payload')
+      }
+      const stale = value.stale === true
+      return [String(id).toLowerCase(), {
+        status: stale ? 'stale' : 'ok',
+        remaining: numberOrNull(value.remaining),
+        total: numberOrNull(value.total),
+        ratio: numberOrNull(value.ratio),
+        balance: null,
+        photon: null,
+        expiresAt: null,
+        updatedAt: timestampOrNull(value.updatedAt) ?? now(),
+        source: 'gateway',
+      }]
+    })
   }
 
-  /**
-   * 源 2：Bohrium，经 Host 同源代理。
-   * 失败时返回空数组 —— 不影响网关那几家正常显示。
-   */
   async function refreshBohrium() {
-    const res = await fetch(BALANCE_PATH, {
+    const res = await request(BALANCE_PATH, {
       headers: { accept: 'application/json' },
       credentials: 'same-origin',
     })
     if (!res.ok) throw new Error('HTTP ' + res.status)
     const body = await res.json()
-    if (!body || body.ok !== true) return []
+    if (!body || body.ok !== true) throw new Error('Bohrium quota unavailable')
     const id = String(body.provider || 'bohrium').toLowerCase()
+    const updatedAt = timestampOrNull(body.fetchedAt) ?? now()
 
     if (body.kind === 'plan') {
-      const pct = typeof body.remainingPercent === 'number' ? body.remainingPercent : null
+      const ratio = numberOrNull(body.ratio)
+      if (ratio === null) throw new Error('bad plan payload')
       return [[id, {
-        remaining: null,
-        total: null,
-        ratio: typeof body.ratio === 'number' ? body.ratio : null,
-        updatedAt: typeof body.fetchedAt === 'number' ? body.fetchedAt : null,
-        stale: false,
-        detail: pct === null ? null : '套餐剩余 ' + pct + '%'
-          + (body.expiresAt ? '，' + String(body.expiresAt).slice(0, 10) + ' 到期' : ''),
+        ...empty('ok'),
+        ratio,
+        expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : null,
+        updatedAt,
+        source: 'bohrium',
       }]]
     }
 
-    // 按量 Key：余额是金额，没有总额，ratio 留空（圆环显示灰色 + 数字提示）
-    return [[id, {
-      remaining: null,
-      total: null,
-      ratio: null,
-      updatedAt: typeof body.fetchedAt === 'number' ? body.fetchedAt : null,
-      stale: false,
-      detail: '余额 ¥' + body.balance
-        + (typeof body.photon === 'number' ? '，光子 ' + body.photon : ''),
-    }]]
+    if (body.kind === 'payg') {
+      const balance = numberOrNull(body.balance)
+      if (balance === null) throw new Error('bad pay-as-you-go payload')
+      return [[id, {
+        ...empty('ok'),
+        balance,
+        photon: numberOrNull(body.photon),
+        updatedAt,
+        source: 'bohrium',
+      }]]
+    }
+    throw new Error('unknown Bohrium payload')
   }
 
-  async function refreshOnce() {
+  function succeed(source, entries) {
+    const received = new Set()
+    for (const [id, entry] of entries) {
+      received.add(id)
+      byProvider.set(id, entry)
+    }
+    // Reconcile only the source that succeeded. A missing provider in one
+    // response must never remove values fetched independently by the other.
+    for (const [id, entry] of byProvider) {
+      if (entry.source === source && !received.has(id)) byProvider.delete(id)
+    }
+    sources[source].status = 'ok'
+  }
+
+  function fail(source) {
+    sources[source].status = 'unavailable'
+    for (const entry of byProvider.values()) {
+      if (entry.source === source) entry.status = 'stale'
+    }
+  }
+
+  function refreshOnce() {
     if (inflight) return inflight
 
-    inflight = (async () => {
-      // 两个源互不影响：一个挂了另一个照常显示
-      const results = await Promise.allSettled([refreshGateway(), refreshBohrium()])
-      let anyOk = false
+    const task = (async () => {
+      // Commit each source independently. A timeout or other rejection is
+      // contained, so the whole refresh itself never turns into an unhandled
+      // rejection after one transport fails.
+      await Promise.all([
+        ['gateway', refreshGateway()],
+        ['bohrium', refreshBohrium()],
+      ].map(async ([source, promise]) => {
+        try { succeed(source, await promise) }
+        catch { fail(source) }
+        emit()
+      }))
+    })().finally(() => {
+      if (inflight === task) inflight = null
+    })
+    inflight = task
+    return task
+  }
 
-      for (const r of results) {
-        if (r.status !== 'fulfilled') continue
-        anyOk = true
-        for (const [id, value] of r.value) byProvider.set(id, value)
-      }
+  function clearPolling() {
+    if (timer !== null) clearIntervalImpl(timer)
+    timer = null
+  }
 
-      if (!anyOk) markAllStale()
-      emit()
-      inflight = null
-    })()
+  function syncPolling() {
+    clearPolling()
+    if (!started || documentRef?.hidden) return
+    void refreshOnce()
+    timer = setIntervalImpl(() => {
+      if (!documentRef?.hidden) void refreshOnce()
+    }, refreshMs)
+    if (typeof timer?.unref === 'function') timer.unref()
+  }
 
-    return inflight
+  function onVisibilityChange() {
+    syncPolling()
   }
 
   return {
-    /** 订阅变化，返回取消函数。 */
     subscribe(fn) {
       listeners.add(fn)
       return () => listeners.delete(fn)
     },
-    /** 取某个 provider 的额度；没有数据返回 undefined。 */
     get(providerId) {
       if (!providerId) return undefined
-      return byProvider.get(String(providerId).toLowerCase())
+      const id = String(providerId).toLowerCase()
+      const entry = byProvider.get(id)
+      if (entry) return publicSnapshot(entry)
+      const source = sources[sourceFor(id)]
+      return empty(source.status === 'ok' ? 'unsupported' : source.status)
     },
-    /** 立即刷新一次。 */
     refresh: refreshOnce,
-    /** 启动轮询。重复调用安全。 */
     start() {
-      if (timer !== null) return
-      refreshOnce()
-      timer = setInterval(refreshOnce, REFRESH_MS)
-      if (typeof timer?.unref === 'function') timer.unref()
+      if (started) return
+      started = true
+      documentRef?.addEventListener?.('visibilitychange', onVisibilityChange)
+      syncPolling()
     },
-    /** 停止轮询。 */
     stop() {
-      if (timer === null) return
-      clearInterval(timer)
-      timer = null
+      started = false
+      clearPolling()
+      documentRef?.removeEventListener?.('visibilitychange', onVisibilityChange)
     },
   }
 }
