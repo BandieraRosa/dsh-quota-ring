@@ -211,19 +211,28 @@ export function apply(ctx, config = {}, dependencies = {}) {
   async function fetchModels(provider) {
     const cached = modelCache.get(provider)
     if (cached && now() - cached.at < CACHE_MS) return cached.payload
-    if (modelInflight.has(provider)) return modelInflight.get(provider)
+    if (modelInflight.has(provider)) {
+      return modelInflight.get(provider).then(result => result.payload)
+    }
 
     const task = (async () => {
       const envName = gateway.providers[provider]
       if (!envName) return { payload: { ok: false, error: 'unsupported_provider', provider }, status: 400 }
       const key = readBohriumKey(envName)
-      if (!key) return { payload: { ok: false, error: 'missing_key', provider }, status: 200 }
+      if (!key) {
+        return {
+          payload: cached?.payload.ok === true
+            ? { ...cached.payload, stale: true }
+            : { ok: false, error: 'missing_key', provider },
+          status: 200,
+        }
+      }
       try {
         const body = await fetchJson(fetchImpl, gateway.baseURL.replace(/\/$/, '') + '/models', {
           headers: { authorization: 'Bearer ' + key, accept: 'application/json' },
         }, timeoutMs)
         return {
-          payload: { ok: true, provider, models: publicModels(body), stale: false, fetchedAt: now() },
+          payload: { ok: true, provider, data: publicModels(body), stale: false, fetchedAt: now() },
           status: 200,
         }
       } catch (error) {
