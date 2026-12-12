@@ -30,11 +30,19 @@ export function apply(ctx) {
   ctx.slots.inject('conversation.input.model.label', () =>
     ctx.slots.register(
       { name: 'conversation.input.model.label' },
-      ({ provider, model }) => (
-        <>
-          {model.name}
-          <QuotaRing providerId={provider.id} store={store} />
-        </>
+      ({ provider, model, placement = 'trigger' }) => (
+        <span style={{
+          display: 'inline-flex', alignItems: 'center', maxWidth: '100%',
+          minWidth: 0, verticalAlign: 'middle',
+        }}>
+          <span translate="no" style={{
+            minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}>
+            {model.name}
+          </span>
+          <QuotaRing providerId={provider.id} providerName={provider.name} store={store} placement={placement} />
+        </span>
       ),
     ),
   )
