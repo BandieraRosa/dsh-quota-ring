@@ -114,23 +114,23 @@ function setup(routes, options = {}) {
   return { store, timers, documentRef, calls, setTime(value) { time = value } }
 }
 
-test('production defaults prefetch four providers without eager constructor access', async (t) => {
+test('start does not prefetch and refresh only includes ensured providers', async (t) => {
   const store = createPricingStore()
   store.stop()
   const { store: fake, calls } = setup({
-    qoder: models(['model', 'x1']),
     trae: models(['model', 'x1']),
-    workbuddy: models(['model', 'x1']),
-    'workbuddy-intl': models(['model', 'x1']),
   }, { providers: undefined })
   t.after(() => fake.stop())
   assert.equal(calls.length, 0)
   assert.equal(fake.get('unknown', 'model').status, 'unsupported')
   fake.start()
   await flush()
-  assert.deepEqual(calls.map(call => call.provider).sort(), [
-    'qoder', 'trae', 'workbuddy', 'workbuddy-intl',
-  ])
+  assert.equal(calls.length, 0, 'start must not fetch an unrendered provider')
+  await fake.ensure('trae')
+  assert.deepEqual(calls.map(call => call.provider), ['trae'])
+  await fake.refresh()
+  assert.deepEqual(calls.map(call => call.provider), ['trae', 'trae'])
+  assert.equal(fake.get('qoder', 'model').status, 'loading')
 })
 
 test('fetches same-origin provider metadata and matches model ids exactly', async (t) => {
@@ -160,25 +160,21 @@ test('fetches same-origin provider metadata and matches model ids exactly', asyn
 
 test('initial and pending providers are loading; ensure coalesces one provider only', async (t) => {
   const qoder = deferred()
-  const trae = deferred()
-  const { store, calls } = setup({ qoder: qoder.promise, trae: trae.promise }, {
+  const { store, calls } = setup({ qoder: qoder.promise }, {
     providers: ['qoder', 'trae'],
   })
   t.after(() => store.stop())
   assert.deepEqual(store.get('qoder', 'model'), empty('loading'))
   const first = store.ensure('QODER')
   assert.strictEqual(store.ensure('qoder'), first)
-  assert.strictEqual(store.refresh(), store.refresh(), 'refresh also shares its promise')
   await flush()
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 1)
   assert.deepEqual(store.get('qoder', 'model'), empty('loading'))
   qoder.resolve(models(['model', 'X0.06']))
   await first
   assert.equal(store.get('qoder', 'model').multiplier, 'x0.06')
   assert.equal(store.get('trae', 'model').status, 'loading')
-  trae.resolve(models(['model', 'x1']))
-  await flush()
-  assert.equal(store.get('trae', 'model').multiplier, 'x1')
+  assert.equal(calls.length, 1, 'an unrequested peer must stay untouched')
 })
 
 test('successful ensure calls are cached until an explicit refresh', async (t) => {
@@ -226,6 +222,28 @@ test('failures retain a stale model snapshot and its original timestamp', async 
   assert.equal(store.get('qoder', 'model').updatedAt, 3_333)
 })
 
+test('uses Host stale state and fetchedAt, then preserves that snapshot on failure', async (t) => {
+  const { store } = setup({ qoder: [
+    response({ ok: true, stale: false, fetchedAt: 1_111, data: [{ id: 'model', credits: 'x0.4' }] }),
+    response({ ok: true, stale: true, fetchedAt: 2_222, data: [{ id: 'model', credits: 'x0.6' }] }),
+    response({}, 503),
+  ] }, { initialTime: 9_999 })
+  t.after(() => store.stop())
+
+  await store.ensure('qoder')
+  assert.deepEqual(store.get('qoder', 'model'), {
+    status: 'ok', modelFound: true, multiplier: 'x0.4', updatedAt: 1_111,
+  })
+  await store.refresh()
+  assert.deepEqual(store.get('qoder', 'model'), {
+    status: 'stale', modelFound: true, multiplier: 'x0.6', updatedAt: 2_222,
+  })
+  await store.refresh()
+  assert.deepEqual(store.get('qoder', 'model'), {
+    status: 'stale', modelFound: true, multiplier: 'x0.6', updatedAt: 2_222,
+  })
+})
+
 test('malformed payloads fail without erasing an earlier snapshot', async (t) => {
   for (const bad of [null, {}, { data: null }, { data: {} }, { data: [null] }, { data: [{}] }]) {
     const { store } = setup({ qoder: [models(['model', 'x0.4']), response(bad)] })
@@ -243,7 +261,7 @@ test('one provider failure does not affect another provider', async (t) => {
     trae: models(['model', 'x0.29']),
   }, { providers: ['qoder', 'trae'], initialTime: 9_000 })
   t.after(() => store.stop())
-  await store.refresh()
+  await Promise.all([store.ensure('qoder'), store.ensure('trae')])
   assert.equal(store.get('qoder', 'model').status, 'unavailable')
   assert.deepEqual(store.get('trae', 'model'), {
     status: 'ok', modelFound: true, multiplier: 'x0.29', updatedAt: 9_000,
@@ -315,8 +333,11 @@ test('provider ids are encoded in requests and normalized in cache keys', async 
   assert.equal(store.get('A PROVIDER/X', 'model').multiplier, 'x1')
 })
 
-test('start prefetches and polls every 60 seconds, pausing while hidden', async (t) => {
-  const { store, timers, documentRef, calls } = setup({ qoder: models(['model', 'x1']) })
+test('polling refreshes only selected providers and pauses while hidden', async (t) => {
+  const { store, timers, documentRef, calls } = setup({
+    qoder: models(['model', 'x1']),
+    trae: models(['model', 'x0.4']),
+  }, { providers: ['qoder', 'trae'] })
   t.after(() => store.stop())
   documentRef.hidden = true
   store.start()
@@ -325,15 +346,17 @@ test('start prefetches and polls every 60 seconds, pausing while hidden', async 
   assert.equal(documentRef.listeners.size, 1)
   documentRef.setHidden(false)
   await flush()
-  assert.equal(calls.length, 1, 'visible fires immediately')
+  assert.equal(calls.length, 0, 'visible without a selection must not fetch')
   assert.equal(timers.intervals.size, 1)
   assert.deepEqual([...timers.intervals.values()].map(task => task.delay), [60_000])
   store.start()
-  assert.equal(calls.length, 1)
+  assert.equal(calls.length, 0)
   assert.equal(documentRef.listeners.size, 1)
+  await store.ensure('qoder')
+  assert.deepEqual(calls.map(call => call.provider), ['qoder'])
   timers.fireIntervals()
   await flush()
-  assert.equal(calls.length, 2)
+  assert.deepEqual(calls.map(call => call.provider), ['qoder', 'qoder'])
   documentRef.setHidden(true)
   assert.equal(timers.intervals.size, 0)
   timers.fireIntervals()
@@ -341,7 +364,8 @@ test('start prefetches and polls every 60 seconds, pausing while hidden', async 
   assert.equal(calls.length, 2)
   documentRef.setHidden(false)
   await flush()
-  assert.equal(calls.length, 3)
+  assert.deepEqual(calls.map(call => call.provider), ['qoder', 'qoder', 'qoder'])
+  assert.equal(calls.some(call => call.provider === 'trae'), false)
   store.stop()
   assert.equal(timers.intervals.size, 0)
   assert.equal(documentRef.listeners.size, 0)
@@ -361,10 +385,13 @@ test('custom refresh and timeout values are injectable', async (t) => {
   t.after(() => store.stop())
   store.start()
   await flush()
+  assert.equal(timers.timeouts.size, 0, 'start alone must not create a request timeout')
+  const loading = store.ensure('qoder')
+  await flush()
   assert.deepEqual([...timers.timeouts.values()].map(task => task.delay), [456])
   assert.deepEqual([...timers.intervals.values()].map(task => task.delay), [123])
   timers.runTimeouts()
-  await flush()
+  await loading
   assert.equal(store.get('qoder', 'model').status, 'unavailable')
 })
 

@@ -42,7 +42,7 @@ export function createPricingStore(options = {}) {
   const providerIds = [...new Set((options.providers || PROVIDERS).map(normalizeProvider))]
 
   const states = new Map(providerIds.map(id => [id, {
-    status: 'loading', snapshot: null, inflight: null,
+    status: 'loading', snapshot: null, inflight: null, requested: false,
   }]))
   const listeners = new Set()
   let refreshInflight = null
@@ -100,9 +100,13 @@ export function createPricingStore(options = {}) {
 
     const task = (async () => {
       try {
-        const models = parsePayload(await request(providerId))
-        state.snapshot = { models, updatedAt: now() }
-        state.status = 'ok'
+        const payload = await request(providerId)
+        const models = parsePayload(payload)
+        const updatedAt = typeof payload.fetchedAt === 'number' && Number.isFinite(payload.fetchedAt)
+          ? payload.fetchedAt
+          : now()
+        state.snapshot = { models, updatedAt }
+        state.status = payload.stale === true ? 'stale' : 'ok'
       } catch {
         state.status = state.snapshot ? 'stale' : 'unavailable'
       }
@@ -115,12 +119,17 @@ export function createPricingStore(options = {}) {
   }
 
   function ensure(providerId) {
-    return load(normalizeProvider(providerId))
+    const id = normalizeProvider(providerId)
+    const state = states.get(id)
+    if (!state) return Promise.resolve()
+    state.requested = true
+    return load(id)
   }
 
   function refresh() {
     if (refreshInflight) return refreshInflight
-    const task = Promise.all(providerIds.map(id => load(id, true))).finally(() => {
+    const requested = providerIds.filter(id => states.get(id).requested)
+    const task = Promise.all(requested.map(id => load(id, true))).finally(() => {
       if (refreshInflight === task) refreshInflight = null
     })
     refreshInflight = task
