@@ -124,6 +124,7 @@ function inspect(placement) {
   walk(out, acc)
   assert.match(acc.text, /MiniMax-M4·x0/, 'model name must never disappear')
   assert.equal(acc.ring, 'qoder')
+  assert.ok(acc.ariaLabel, 'every placement needs an accessible quota description')
   return acc
 }
 

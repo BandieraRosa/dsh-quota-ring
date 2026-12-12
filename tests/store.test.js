@@ -556,6 +556,23 @@ test('timeout also covers a response body that never finishes parsing', async (t
   assert.equal(store.get('bohrium').ratio, 0.6)
 })
 
+test('an explicit gateway failure payload cannot delete previous quota values', async (t) => {
+  const { store } = setup({
+    gateway: [
+      response({ providers: { qoder: quota(40, 100, 0.4, 1_000) } }),
+      response({ ok: false, providers: {} }),
+    ],
+    bohrium: response(plan()),
+  })
+  t.after(() => store.stop())
+
+  await store.refresh()
+  await store.refresh()
+  assert.equal(store.get('qoder').status, 'stale')
+  assert.equal(store.get('qoder').ratio, 0.4)
+  assert.equal(store.get('qoder').updatedAt, 1_000)
+})
+
 test('remembers a customized Bohrium provider even when its first request fails', async (t) => {
   const { store } = setup({
     gateway: response({ providers: {} }),

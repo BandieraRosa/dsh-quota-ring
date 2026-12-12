@@ -46,7 +46,8 @@ export function QuotaRing({ providerId, store, placement = 'trigger' }) {
       data-quota-ring={providerId || ''}
       data-quota-status={data?.status || 'loading'}
       title={formatted.detail}
-      aria-label={placement === 'option' ? formatted.detail : undefined}
+      role="img"
+      aria-label={formatted.detail}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -65,10 +66,8 @@ export function QuotaRing({ providerId, store, placement = 'trigger' }) {
         width={SIZE}
         height={SIZE}
         viewBox={'0 0 ' + SIZE + ' ' + SIZE}
-        aria-hidden={placement === 'option' ? undefined : true}
-        role={placement === 'option' ? 'img' : undefined}
+        aria-hidden="true"
       >
-        <title>{formatted.detail}</title>
         <circle
           cx={SIZE / 2} cy={SIZE / 2} r={R} fill="none"
           stroke={COLORS.muted} strokeOpacity={0.45} strokeWidth={STROKE}

@@ -124,6 +124,7 @@ export function createQuotaStore(options = {}) {
     const headers = { accept: 'application/json' }
     if (apiKey) headers.authorization = 'Bearer ' + apiKey
     const body = await request(baseURL + '/quota', { headers, credentials: 'omit' })
+    if (body?.ok === false) throw new Error('Agent2API quota unavailable')
     const providers = body && body.providers
     if (!providers || typeof providers !== 'object' || Array.isArray(providers)) {
       throw new Error('bad gateway payload')

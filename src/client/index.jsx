@@ -17,7 +17,8 @@
  *   'trigger' —— 输入框上的按钮（用户说的「模型选择按钮」），要显示圆环
  *   'menu'    —— 模型菜单标题行
  *   'option'  —— 菜单里的每一行模型
- * 三处都渲染圆环；尺寸一致，视觉上不会打架。
+ * trigger / menu 显示圆环与紧凑读数，option 只显示圆环，避免同 provider
+ * 的多个模型重复一遍百分比，降低菜单里的视觉噪声。
  */
 import { QuotaRing } from './QuotaRing.jsx'
 import { createQuotaStore } from './store.js'
