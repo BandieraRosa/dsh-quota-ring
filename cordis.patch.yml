@@ -2,7 +2,13 @@
 #
 # 一行 insert 即挂载本插件；浏览器半身由 package.json 的 dsh.client 声明，
 # 并绑定在 name 为裸包名的这一行上（子路径行不会携带半身）。
+#
+# config 说明：
+#   provider  —— 该额度源对应的 DSH provider id（默认 bohrium）
+#   apiKeyEnv —— 从 ~/.dsh/.credentials.yaml 里读哪一项（默认 BOHRIUM_API_KEY）
 - insert:
     - id: quota-ring
       name: 'dsh-quota-ring'
-      config: {}
+      config:
+        provider: bohrium
+        apiKeyEnv: BOHRIUM_API_KEY

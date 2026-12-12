@@ -1,17 +1,26 @@
 /**
- * 额度数据仓库：轮询 Agent2API 的 `GET /v1/quota`。
+ * 额度数据仓库：合并两个数据源。
  *
- * 设计要点
- * ─────────
- * 1. **只读本地接口**。`/v1/quota` 在 Agent2API 侧读的是已有的额度快照，
- *    不会触发上游查询，所以这里可以放心按秒级刷新。
- * 2. **按 provider 缓存**。响应形如
- *    `{ providers: { qoder: { remaining, total, ratio, updatedAt, stale } } }`。
- * 3. **失败静默**。拿不到数据时 ratio 为 null，圆环显示灰色，不打扰用户。
+ * 1. **Agent2API**（qoder / trae / workbuddy / workbuddy-intl）
+ *    轮询本机 `GET /v1/quota`。该接口读的是网关侧已有的额度快照，
+ *    不会触发上游查询，所以按秒级刷新也没压力。带 CORS，浏览器可直连。
+ *
+ * 2. **Bohrium**（直连上游，`bohrium`）
+ *    上游 `billing/balance` **没有放 CORS**（预检 403），浏览器发不出去。
+ *    改由插件 Host 半身注册的同源路由 `/api/quota-ring/balance` 代理，
+ *    Key 不出 Host 进程。这里只跟同源的 DSH 说话。
+ *
+ * 两个源的结果统一成同一个形状：
+ *   { remaining, total, ratio, updatedAt, stale, detail }
+ * 其中 Bohrium 套餐只有百分比（ratio 有值、remaining/total 为 null），
+ * 按量 Key 只有余额（ratio 为 null、detail 里给金额）。
  */
 
-/** 轮询间隔（毫秒）。读本地缓存，开销极小。 */
+/** 轮询间隔（毫秒）。 */
 const REFRESH_MS = 30_000
+
+/** Host 代理路由（同源，相对当前页面）。 */
+const BALANCE_PATH = '/api/quota-ring/balance'
 
 /**
  * 从 DSH 的 provider 配置里解析出 Agent2API 的 baseURL。
@@ -27,7 +36,7 @@ function resolveGateway() {
 }
 
 export function createQuotaStore() {
-  /** providerId -> { remaining, total, ratio, updatedAt, stale } */
+  /** providerId -> { remaining, total, ratio, updatedAt, stale, detail } */
   const byProvider = new Map()
   const listeners = new Set()
   let timer = null
@@ -39,38 +48,87 @@ export function createQuotaStore() {
     }
   }
 
-  async function refreshOnce() {
-    if (inflight) return inflight
+  function markAllStale() {
+    for (const v of byProvider.values()) v.stale = true
+  }
+
+  /** 源 1：Agent2API 的 /v1/quota。 */
+  async function refreshGateway() {
     const { baseURL, apiKey } = resolveGateway()
-    const url = baseURL + '/quota'
     const headers = { accept: 'application/json' }
     if (apiKey) headers.authorization = 'Bearer ' + apiKey
 
+    const res = await fetch(baseURL + '/quota', { headers, credentials: 'omit' })
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    const body = await res.json()
+    const providers = body && body.providers
+    if (!providers || typeof providers !== 'object') throw new Error('bad payload')
+    return Object.entries(providers).map(([id, v]) => [String(id).toLowerCase(), {
+      remaining: typeof v?.remaining === 'number' ? v.remaining : null,
+      total: typeof v?.total === 'number' ? v.total : null,
+      ratio: typeof v?.ratio === 'number' ? v.ratio : null,
+      updatedAt: typeof v?.updatedAt === 'number' ? v.updatedAt : null,
+      stale: v?.stale === true,
+      detail: null,
+    }])
+  }
+
+  /**
+   * 源 2：Bohrium，经 Host 同源代理。
+   * 失败时返回空数组 —— 不影响网关那几家正常显示。
+   */
+  async function refreshBohrium() {
+    const res = await fetch(BALANCE_PATH, {
+      headers: { accept: 'application/json' },
+      credentials: 'same-origin',
+    })
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    const body = await res.json()
+    if (!body || body.ok !== true) return []
+    const id = String(body.provider || 'bohrium').toLowerCase()
+
+    if (body.kind === 'plan') {
+      const pct = typeof body.remainingPercent === 'number' ? body.remainingPercent : null
+      return [[id, {
+        remaining: null,
+        total: null,
+        ratio: typeof body.ratio === 'number' ? body.ratio : null,
+        updatedAt: typeof body.fetchedAt === 'number' ? body.fetchedAt : null,
+        stale: false,
+        detail: pct === null ? null : '套餐剩余 ' + pct + '%'
+          + (body.expiresAt ? '，' + String(body.expiresAt).slice(0, 10) + ' 到期' : ''),
+      }]]
+    }
+
+    // 按量 Key：余额是金额，没有总额，ratio 留空（圆环显示灰色 + 数字提示）
+    return [[id, {
+      remaining: null,
+      total: null,
+      ratio: null,
+      updatedAt: typeof body.fetchedAt === 'number' ? body.fetchedAt : null,
+      stale: false,
+      detail: '余额 ¥' + body.balance
+        + (typeof body.photon === 'number' ? '，光子 ' + body.photon : ''),
+    }]]
+  }
+
+  async function refreshOnce() {
+    if (inflight) return inflight
+
     inflight = (async () => {
-      try {
-        const res = await fetch(url, { headers, credentials: 'omit' })
-        if (!res.ok) throw new Error('HTTP ' + res.status)
-        const body = await res.json()
-        const providers = body && body.providers
-        if (!providers || typeof providers !== 'object') throw new Error('bad payload')
-        byProvider.clear()
-        for (const [id, v] of Object.entries(providers)) {
-          byProvider.set(String(id).toLowerCase(), {
-            remaining: typeof v?.remaining === 'number' ? v.remaining : null,
-            total: typeof v?.total === 'number' ? v.total : null,
-            ratio: typeof v?.ratio === 'number' ? v.ratio : null,
-            updatedAt: typeof v?.updatedAt === 'number' ? v.updatedAt : null,
-            stale: v?.stale === true,
-          })
-        }
-        emit()
-      } catch {
-        // 静默：保留上一次的数据，圆环会因 stale 变灰
-        for (const v of byProvider.values()) v.stale = true
-        emit()
-      } finally {
-        inflight = null
+      // 两个源互不影响：一个挂了另一个照常显示
+      const results = await Promise.allSettled([refreshGateway(), refreshBohrium()])
+      let anyOk = false
+
+      for (const r of results) {
+        if (r.status !== 'fulfilled') continue
+        anyOk = true
+        for (const [id, value] of r.value) byProvider.set(id, value)
       }
+
+      if (!anyOk) markAllStale()
+      emit()
+      inflight = null
     })()
 
     return inflight

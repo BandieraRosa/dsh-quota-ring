@@ -1,11 +1,168 @@
 /**
  * dsh-quota-ring — Host 半身。
  *
- * 本插件的全部逻辑都在浏览器侧（`./client`）：它注册
- * `conversation.input.model.label` 插槽，在模型名旁渲染额度圆环。
- * Host 侧无需任何服务，这里只保留一个空 apply 让 bundle 能正常挂载。
+ * 浏览器侧要画额度圆环，但两个数据源的性质不同：
+ *
+ * 1. Agent2API（qoder / trae / workbuddy / workbuddy-intl）
+ *    走 `GET /v1/quota`，本机 3065，且带 CORS，浏览器可直连。
+ *
+ * 2. Bohrium（直连上游 open.bohrium.com）
+ *    走 `GET /v1/billing/balance`。实测上游**没有放 CORS**
+ *    （OPTIONS 预检直接 403，GET 也不回 Access-Control-Allow-Origin），
+ *    浏览器发不出去。而且 Key 在 `~/.dsh/.credentials.yaml` 里，
+ *    本来也不该下发到浏览器。
+ *
+ * 所以这里注册一个**同源**的精确路由 `/api/quota-ring/balance`：
+ * 浏览器只跟 DSH 自己说话（同源，无 CORS），由 Host 进程带 Key 去请求上游。
+ * 路由由 connection 的 exact Fetch 注册表管理，只有 owner Peer 能访问，
+ * 且不经过 Gateway 的 JSON RPC 层 —— 这正是「非 JSON 的只读端点」的用法。
+ *
+ * 安全边界：
+ * - Key 只存在于 Host 进程内存与 .credentials.yaml，不出现在任何响应里。
+ * - 响应只含额度数字与到期时间，不含 plan_id 等标识。
+ * - 只允许 GET，只读，不转发任何用户输入到上游。
  */
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
-export function apply() {}
+/** 上游额度接口。注意：不能带查询参数，也不能带结尾斜杠（都会 404/400）。 */
+const BALANCE_URL = 'https://open.bohrium.com/openapi/model-gateway/v1/billing/balance'
 
-export const inject = []
+/** 同源路由路径（注册在 /api 之下）。 */
+export const BALANCE_PATH = '/quota-ring/balance'
+
+/** 上游结果缓存时长：余额变化慢，没必要每次都打上游。 */
+const CACHE_MS = 60_000
+
+/** 单次上游请求超时。 */
+const TIMEOUT_MS = 15_000
+
+export const inject = ['connection']
+
+/**
+ * 从 credentials 文件里读 Bohrium Key。
+ * DSH 把它存在 `refs.<NAME>` 下，值是 JSON 字符串或裸字符串，两种都兼容。
+ */
+function readBohriumKey(envName) {
+  if (process.env[envName]) return process.env[envName]
+  try {
+    const file = join(process.env.DSH_HOME || join(homedir(), '.dsh'), '.credentials.yaml')
+    const text = readFileSync(file, 'utf8')
+    // 只做最小解析：找 `NAME: value` 这一行，避免为读一个键引入 yaml 依赖
+    const line = text.split('\n').find(l => l.trimStart().startsWith(envName + ':'))
+    if (!line) return undefined
+    let raw = line.slice(line.indexOf(':') + 1).trim()
+    if (!raw) return undefined
+    // 去掉 YAML 引号；若是 JSON 字符串再解一层
+    if ((raw.startsWith("'") && raw.endsWith("'")) || (raw.startsWith('"') && raw.endsWith('"'))) {
+      raw = raw.slice(1, -1)
+    }
+    if (raw.startsWith('{')) {
+      try {
+        const obj = JSON.parse(raw)
+        return obj.key || obj.api_key || obj.apiKey
+      } catch { return undefined }
+    }
+    return raw
+  } catch {
+    return undefined
+  }
+}
+
+/** 把上游的两种返回形态归一成 { ratio, remainingPercent, expiresAt, kind }。 */
+function normalize(body) {
+  if (body && typeof body.remaining_percent === 'number') {
+    // 套餐 Key：只有百分比
+    return {
+      kind: 'plan',
+      ratio: Math.max(0, Math.min(1, body.remaining_percent / 100)),
+      remainingPercent: body.remaining_percent,
+      expiresAt: typeof body.expires_at === 'string' ? body.expires_at : null,
+    }
+  }
+  if (body && typeof body.balance === 'number') {
+    // 按量 Key：余额（元）与光子，没有「总额」，画不出比例
+    return {
+      kind: 'payg',
+      ratio: null,
+      balance: body.balance,
+      photon: typeof body.photon === 'number' ? body.photon : null,
+      expiresAt: null,
+    }
+  }
+  return null
+}
+
+export function apply(ctx, config = {}) {
+  const envName = config.apiKeyEnv || 'BOHRIUM_API_KEY'
+  const providerId = (config.provider || 'bohrium').toLowerCase()
+
+  let cache = null // { at, payload }
+
+  async function fetchBalance() {
+    const now = Date.now()
+    if (cache && now - cache.at < CACHE_MS) return cache.payload
+
+    const key = readBohriumKey(envName)
+    if (!key) {
+      const payload = { ok: false, error: 'missing_key', provider: providerId }
+      cache = { at: now, payload }
+      return payload
+    }
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+    try {
+      const res = await fetch(BALANCE_URL, {
+        headers: { authorization: 'Bearer ' + key, accept: 'application/json' },
+        signal: controller.signal,
+      })
+      if (!res.ok) {
+        const payload = { ok: false, error: 'http_' + res.status, provider: providerId }
+        cache = { at: now, payload }
+        return payload
+      }
+      const data = normalize(await res.json())
+      const payload = data
+        ? { ok: true, provider: providerId, ...data, fetchedAt: now }
+        : { ok: false, error: 'bad_payload', provider: providerId }
+      cache = { at: now, payload }
+      return payload
+    } catch (error) {
+      const payload = {
+        ok: false,
+        error: error && error.name === 'AbortError' ? 'timeout' : 'network',
+        provider: providerId,
+      }
+      cache = { at: now, payload }
+      return payload
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  // ctx.effect 把注册与注销绑在一起：插件卸载或 Context 销毁时自动摘掉路由，
+  // 避免同一路径残留导致下次加载报 "already registered"。
+  ctx.effect(() => {
+    const dispose = ctx.connection.fetch.register({
+      path: BALANCE_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      async fetch() {
+        const payload = await fetchBalance()
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            // 同源，无需 CORS；显式禁缓存，避免浏览器缓存压过 Host 侧 60s 缓存
+            'cache-control': 'no-store',
+          },
+        })
+      },
+    })
+    return () => {
+      if (typeof dispose === 'function') dispose()
+    }
+  }, 'quota-ring.balance-route')
+}

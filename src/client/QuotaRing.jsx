@@ -3,6 +3,10 @@
  *
  * 形态：14×14 的 SVG 环形进度条，紧跟在模型名后面。
  * 颜色：剩余 >50% 绿 / 20~50% 黄 / <20% 红 / 无数据灰。
+ *
+ * 两种数据形态：
+ * - 有比例（网关各家、Bohrium 套餐）→ 画实心弧
+ * - 只有金额（Bohrium 按量 Key）→ 画空心灰环，提示里给金额
  */
 import { useEffect, useState } from 'react'
 
@@ -28,16 +32,22 @@ function toneOf(ratio) {
 
 function formatTip(providerId, data) {
   const who = providerId || '当前 provider'
-  if (!data || typeof data.ratio !== 'number') {
+  if (!data) return who + '：该 provider 未提供额度数据'
+
+  const parts = []
+  const hasRatio = typeof data.ratio === 'number'
+  const hasAmount = typeof data.remaining === 'number' && typeof data.total === 'number' && data.total > 0
+
+  if (hasAmount) {
+    parts.push('剩余 ' + data.remaining + ' / ' + data.total + '（' + Math.round(data.ratio * 100) + '%）')
+  } else if (hasRatio) {
+    parts.push('剩余 ' + Math.round(data.ratio * 100) + '%')
+  } else if (data.detail) {
+    parts.push(data.detail)
+  } else {
     return who + '：该 provider 未提供额度数据'
   }
-  const pct = Math.round(data.ratio * 100)
-  const parts = []
-  if (typeof data.remaining === 'number' && typeof data.total === 'number' && data.total > 0) {
-    parts.push('剩余 ' + data.remaining + ' / ' + data.total + '（' + pct + '%）')
-  } else {
-    parts.push('剩余 ' + pct + '%')
-  }
+
   if (data.stale) {
     parts.push('部分账号暂无读数')
   } else if (typeof data.updatedAt === 'number' && data.updatedAt > 0) {
