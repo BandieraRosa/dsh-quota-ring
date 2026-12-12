@@ -29,8 +29,11 @@ import { join } from 'node:path'
 /** 上游额度接口。注意：不能带查询参数，也不能带结尾斜杠（都会 404/400）。 */
 const BALANCE_URL = 'https://open.bohrium.com/openapi/model-gateway/v1/billing/balance'
 
-/** 同源路由路径（注册在 /api 之下）。 */
-export const BALANCE_PATH = '/quota-ring/balance'
+/**
+ * 同源路由路径。connection 的 exact Fetch 注册表按完整 pathname 匹配；
+ * 官方路由同样带 /api，不能把它误写成“/api 下的相对路径”。
+ */
+export const BALANCE_PATH = '/api/quota-ring/balance'
 
 /** 上游结果缓存时长：余额变化慢，没必要每次都打上游。 */
 const CACHE_MS = 60_000
