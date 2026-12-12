@@ -12,3 +12,11 @@
       config:
         provider: bohrium
         apiKeyEnv: BOHRIUM_API_KEY
+        # Agent2API 原生模型元数据；Key 名称只在 Host 使用，不下发到浏览器。
+        modelGateway:
+          baseURL: http://127.0.0.1:3065/v1
+          providers:
+            qoder: A2API_KEY_QODER
+            trae: A2API_KEY_TRAE
+            workbuddy: A2API_KEY_WORKBUDDY
+            workbuddy-intl: A2API_KEY_WORKBUDDY_INTL

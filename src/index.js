@@ -35,6 +35,16 @@ const BALANCE_URL = 'https://open.bohrium.com/openapi/model-gateway/v1/billing/b
  */
 export const BALANCE_PATH = '/api/quota-ring/balance'
 
+/** Provider-scoped model metadata for the label-side multiplier renderer. */
+export const MODELS_PATH = '/api/quota-ring/models'
+
+const DEFAULT_MODEL_PROVIDERS = {
+  qoder: 'A2API_KEY_QODER',
+  trae: 'A2API_KEY_TRAE',
+  workbuddy: 'A2API_KEY_WORKBUDDY',
+  'workbuddy-intl': 'A2API_KEY_WORKBUDDY_INTL',
+}
+
 /** 上游结果缓存时长：余额变化慢，没必要每次都打上游。 */
 const CACHE_MS = 60_000
 
@@ -97,9 +107,62 @@ function normalize(body) {
   return null
 }
 
-export function apply(ctx, config = {}) {
+function modelGatewayConfig(config) {
+  const raw = config.modelGateway || {}
+  const url = new URL(raw.baseURL || 'http://127.0.0.1:3065/v1')
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '::1'].includes(url.hostname)) {
+    throw new Error('modelGateway.baseURL must use loopback HTTP')
+  }
+  const configured = raw.providers || DEFAULT_MODEL_PROVIDERS
+  const providers = {}
+  for (const id of Object.keys(DEFAULT_MODEL_PROVIDERS)) {
+    const envName = configured[id]
+    if (typeof envName === 'string' && /^[A-Z][A-Z0-9_]*$/.test(envName)) providers[id] = envName
+  }
+  return { baseURL: raw.baseURL || 'http://127.0.0.1:3065/v1', providers }
+}
+
+/** Fetch headers and the complete body under one bounded deadline. */
+async function fetchJson(fetchImpl, url, init, timeoutMs) {
+  const controller = new AbortController()
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new Error('timeout'))
+    }, timeoutMs)
+  })
+  const pending = Promise.resolve().then(async () => {
+    const response = await fetchImpl(url, { ...init, signal: controller.signal })
+    if (!response.ok) throw new Error('http_' + response.status)
+    return response.json()
+  })
+  pending.catch(() => {})
+  try { return await Promise.race([pending, timeout]) }
+  finally { clearTimeout(timer) }
+}
+
+/** Only public model metadata is allowed to cross the Host/browser boundary. */
+function publicModels(body) {
+  if (!Array.isArray(body?.data)) throw new Error('bad_payload')
+  return body.data.filter(item => item && typeof item.id === 'string').map(item => ({
+    id: item.id,
+    credits: typeof item.credits === 'string' ? item.credits : null,
+    pricing: item.pricing && typeof item.pricing === 'object' && !Array.isArray(item.pricing)
+      ? item.pricing
+      : null,
+  }))
+}
+
+export function apply(ctx, config = {}, dependencies = {}) {
+  const fetchImpl = dependencies.fetchImpl || globalThis.fetch
+  const now = dependencies.now || Date.now
+  const timeoutMs = dependencies.timeoutMs || TIMEOUT_MS
   const envName = config.apiKeyEnv || 'BOHRIUM_API_KEY'
   const providerId = (config.provider || 'bohrium').toLowerCase()
+  const gateway = modelGatewayConfig(config)
+  const modelCache = new Map()
+  const modelInflight = new Map()
 
   let cache = null // { at, payload }
 
@@ -117,7 +180,7 @@ export function apply(ctx, config = {}) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
     try {
-      const res = await fetch(BALANCE_URL, {
+      const res = await fetchImpl(BALANCE_URL, {
         headers: { authorization: 'Bearer ' + key, accept: 'application/json' },
         signal: controller.signal,
       })
@@ -144,6 +207,65 @@ export function apply(ctx, config = {}) {
       clearTimeout(timer)
     }
   }
+
+  async function fetchModels(provider) {
+    const cached = modelCache.get(provider)
+    if (cached && now() - cached.at < CACHE_MS) return cached.payload
+    if (modelInflight.has(provider)) return modelInflight.get(provider)
+
+    const task = (async () => {
+      const envName = gateway.providers[provider]
+      if (!envName) return { payload: { ok: false, error: 'unsupported_provider', provider }, status: 400 }
+      const key = readBohriumKey(envName)
+      if (!key) return { payload: { ok: false, error: 'missing_key', provider }, status: 200 }
+      try {
+        const body = await fetchJson(fetchImpl, gateway.baseURL.replace(/\/$/, '') + '/models', {
+          headers: { authorization: 'Bearer ' + key, accept: 'application/json' },
+        }, timeoutMs)
+        return {
+          payload: { ok: true, provider, models: publicModels(body), stale: false, fetchedAt: now() },
+          status: 200,
+        }
+      } catch (error) {
+        if (cached?.payload.ok === true) {
+          return { payload: { ...cached.payload, stale: true }, status: 200 }
+        }
+        const message = error instanceof Error ? error.message : 'network'
+        const safeError = message === 'timeout' || message === 'bad_payload' || message.startsWith('http_')
+          ? message
+          : 'network'
+        return { payload: { ok: false, error: safeError, provider }, status: 200 }
+      }
+    })()
+
+    modelInflight.set(provider, task)
+    try {
+      const result = await task
+      modelCache.set(provider, { at: now(), payload: result.payload })
+      return result.payload
+    } finally {
+      modelInflight.delete(provider)
+    }
+  }
+
+  ctx.effect(() => {
+    const dispose = ctx.connection.fetch.register({
+      path: MODELS_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      async fetch(request) {
+        const provider = new URL(request.url).searchParams.get('provider')?.toLowerCase() || ''
+        if (!Object.hasOwn(gateway.providers, provider)) {
+          return Response.json({ ok: false, error: 'unsupported_provider', provider }, { status: 400 })
+        }
+        return Response.json(await fetchModels(provider), {
+          status: 200,
+          headers: { 'cache-control': 'no-store' },
+        })
+      },
+    })
+    return () => { if (typeof dispose === 'function') dispose() }
+  }, 'quota-ring.models-route')
 
   // ctx.effect 把注册与注销绑在一起：插件卸载或 Context 销毁时自动摘掉路由，
   // 避免同一路径残留导致下次加载报 "already registered"。
