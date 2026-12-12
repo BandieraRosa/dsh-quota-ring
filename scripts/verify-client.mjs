@@ -117,6 +117,8 @@ function walk(node, acc) {
 const source = readFileSync(resolve(root, 'src/client/index.jsx'), 'utf8')
 assert.match(source, /placement = 'trigger'/)
 assert.match(source, /bohriumProviderIds/)
+assert.equal(verifyFetchUrls.filter(url => url.startsWith('/api/quota-ring/models')).length, 0,
+  'plugin start must not prefetch providers that have not been rendered')
 
 function inspect(placement) {
   const out = render({
@@ -147,11 +149,14 @@ for (const placement of ['trigger', 'menu', 'option']) {
 }
 console.log('✓ 三种 placement：名称、倍率、额度与可访问描述')
 
-function inspectModel(id, name) {
+function inspectModel(id, name, providerId = 'qoder') {
   const acc = { text: '', ring: null, status: null, title: '', ariaLabel: '', svgTitle: '' }
-  walk(render({ provider: { id: 'qoder', name: 'Qoder' }, model: { id, name }, placement: 'trigger' }), acc)
+  walk(render({ provider: { id: providerId, name: providerId }, model: { id, name }, placement: 'trigger' }), acc)
   return acc.text
 }
+// Trigger on-demand loading, then let the store update before re-rendering.
+inspectModel('Qwen4-Max', 'Qwen4-Max')
+for (let i = 0; i < 12; i++) await Promise.resolve()
 assert.equal(inspectModel('Qwen4-Max', 'Qwen4-Max'), 'Qwen4-Max·x0.498%')
 assert.equal(inspectModel('Qwen4-Max', 'Qwen4-Max·x0.4'), 'Qwen4-Max·x0.498%')
 assert.equal(inspectModel('MiniMax-M4', 'MiniMax-M4'), 'MiniMax-M4·x098%')
@@ -180,6 +185,15 @@ assert.equal(failed.compact, '—')
 assert.match(failed.detail, /自动重试/)
 assert.doesNotMatch(failed.detail, /0%/)
 console.log('✓ 比例、到期、过期与失败语义')
+
+// Exercise the remaining provider routes directly. This avoids treating the
+// lightweight React stub as a full renderer or browser integration test.
+const { createPricingStore } = await import(resolve(root, 'src/client/pricing-store.js'))
+const extraStore = createPricingStore()
+for (const providerId of ['trae', 'workbuddy', 'workbuddy-intl']) {
+  await extraStore.ensure(providerId)
+}
+extraStore.stop()
 
 const modelReads = verifyFetchUrls.filter(url => url.startsWith('/api/quota-ring/models'))
 assert.deepEqual([...new Set(modelReads)].sort(), [
