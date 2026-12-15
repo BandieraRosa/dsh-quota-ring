@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300">
+  <rect width="640" height="300" fill="#0d1117"/>
+
+  <rect x="48" y="60" width="544" height="56" rx="10" fill="#161b22" stroke="#30363d"/>
+
+  <g transform="translate(80 88)">
+    <circle r="13" fill="none" stroke="#30363d" stroke-width="4"/>
+    <circle r="13" fill="none" stroke="#3fb950" stroke-width="4"
+            stroke-linecap="round" stroke-dasharray="56.5 81.7"
+            transform="rotate(-90)"/>
+  </g>
+
+  <rect x="108" y="79" width="118" height="18" rx="4" fill="#c9d1d9" opacity="0.85"/>
+  <rect x="234" y="81" width="34" height="14" rx="3" fill="#58a6ff" opacity="0.55"/>
+
+  <path d="M552 84 l7 8 l-7 8" fill="none" stroke="#8b949e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="150" y="140" width="340" height="44" rx="8" fill="#1c2128" stroke="#30363d"/>
+  <rect x="170" y="155" width="150" height="14" rx="3" fill="#c9d1d9" opacity="0.7"/>
+  <rect x="332" y="155" width="60" height="14" rx="3" fill="#3fb950" opacity="0.75"/>
+  <rect x="404" y="155" width="66" height="14" rx="3" fill="#8b949e" opacity="0.5"/>
+
+  <g transform="translate(200 228)">
+    <circle r="10" fill="none" stroke="#30363d" stroke-width="3.5"/>
+    <circle r="10" fill="none" stroke="#d29922" stroke-width="3.5"
+            stroke-linecap="round" stroke-dasharray="18.8 62.8" transform="rotate(-90)"/>
+  </g>
+  <g transform="translate(320 228)">
+    <circle r="10" fill="none" stroke="#30363d" stroke-width="3.5"/>
+    <circle r="10" fill="none" stroke="#f85149" stroke-width="3.5"
+            stroke-linecap="round" stroke-dasharray="7.5 62.8" transform="rotate(-90)"/>
+  </g>
+  <g transform="translate(440 228)">
+    <circle r="10" fill="none" stroke="#484f58" stroke-width="3.5"/>
+  </g>
+</svg>

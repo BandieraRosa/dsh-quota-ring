@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Quota ring",
+    "description": "Shows a ring beside the selected model with the remaining quota of its provider, plus the model's cost multiplier. Reads Agent2API's cached quota snapshot and model metadata; it never triggers an upstream quota query.",
+    "detail": "docs/DETAIL.md"
+  }
+}

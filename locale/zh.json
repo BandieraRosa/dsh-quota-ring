@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "额度圆环",
+    "description": "在所选模型旁显示圆环，表示该 provider 的剩余额度，并显示模型的费用倍率。数据来自 Agent2API 的额度缓存快照与模型元数据，不会触发任何上游额度查询。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

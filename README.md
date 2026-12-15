@@ -1,100 +1,140 @@
 # dsh-quota-ring
 
-在 DSH 的「模型选择」按钮旁显示一个**剩余额度圆环**，直观看到当前 provider 还剩多少额度。
+A DeepSeek Harness (DSH) plugin that shows the selected model's provider quota as a small ring, and renders each model's cost multiplier.
 
-## 它做什么
+在 DSH 的「模型选择」按钮旁显示**剩余额度圆环**与**费用倍率**。
 
-选中某个模型时，模型名旁边出现一个 16×16 的小圆环：
+## What it shows / 显示什么
 
-| 圆环 | 含义 |
-|------|------|
-| 绿色 | 剩余 > 50% |
-| 黄色 | 剩余 20% ~ 50% |
-| 红色 | 剩余 < 20% |
-| 灰色 | 该 provider 没有额度数据 |
+When you pick a model, a 16×16 ring appears beside its name:
 
-鼠标悬停显示明细：`Qoder：剩余 5172.5 / 8500（61%）· 2 分钟前更新`。
+| Ring | Meaning |
+|---|---|
+| Green | remaining > 50% |
+| Yellow | 20% – 50% |
+| Red | < 20% |
+| Gray | that provider has no quota reading |
 
-圆环跟随当前选中的模型 —— 切到 Trae 的模型，就显示 Trae 的额度。
+Hovering shows the details: `Qoder: 5172.5 / 8500 left (61%) · updated 2 min ago`.
 
-## 前置条件
+The ring follows the currently selected model — switch to a Trae model and it shows Trae's quota.
+Model names also get their cost multiplier appended (`Qwen4-Max·x0.4`), rendered locally from the
+gateway's `credits` field.
 
-需要一个提供 `GET /v1/quota` 的 Agent2API 网关（本插件配套的补丁版本）。
+## Requirements / 前置条件
 
-响应格式：
+1. **DSH** `>= 0.2.2-rc.5` (declared in `engines.dsh`).
+2. An **Agent2API** gateway that serves `GET /v1/quota` — a patched build; the upstream release
+   does not ship this endpoint yet (tracked as [aimod-cc/Agent2API#872][issue872],
+   implementation in [PR #886][pr886]).
+
+The endpoint returns a cached snapshot:
 
 ```json
 {
   "providers": {
     "qoder": {
-      "remaining": 5172.5,
-      "total": 8500.0,
-      "ratio": 0.608,
+      "remaining": 5172.5, "total": 8500.0, "ratio": 0.608,
       "updatedAt": 1765526400000,
-      "accounts": 1,
-      "accountsWithReading": 1,
-      "stale": false
+      "accounts": 1, "accountsWithReading": 1, "stale": false
     }
   }
 }
 ```
 
-`ratio` 为 `null` 时显示灰环。
+`ratio: null` (no total known) renders a gray ring. Providers the gateway reports but this plugin
+does not cover simply show no ring.
 
-## 数据从哪来
+[issue872]: https://github.com/aimod-cc/Agent2API/issues/872
+[pr886]: https://github.com/aimod-cc/Agent2API/pull/886
 
-**关键：本插件不会触发任何上游额度查询。**
+## Where the numbers come from / 数据来源
 
-`/v1/quota` 读的是 Agent2API 内存里已有的额度快照（每个账号最近一次成功查询的结果）。
-上游查询的节奏完全由 Agent2API 自己的节流机制控制（刚调用过的账号 60 秒、空闲账号 10 分钟等），
-本插件只按 30 秒的间隔读这个本地接口，开销可以忽略。
+**This plugin never triggers an upstream quota query.**
 
-这意味着圆环的数字可能滞后几分钟，但**绝不会因为你盯着它看而触发上游风控**。
+`/v1/quota` reads the snapshot Agent2API already holds in memory (the last successful reading per
+account). Upstream polling stays entirely under Agent2API's own throttling. This plugin polls the
+local endpoint every 30 seconds, which is effectively free — and it means the numbers can lag a few
+minutes, but **looking at the ring can never cause upstream rate-limiting**.
 
-## 配置
+For Bohrium the upstream API sends no CORS headers, so the Host half registers a same-origin route
+`/api/quota-ring/balance` and requests it with the key from `~/.dsh/.credentials.yaml`. The key never
+reaches the browser; the response carries only numbers and an expiry time.
 
-默认连 `http://127.0.0.1:3065/v1`（本机 loopback，不需要 Key）。
+## Configuration / 配置
 
-要改地址或带 Key，在浏览器里设置：
+Defaults work for a local gateway on `http://127.0.0.1:3065/v1`. To change it, edit the `config` of
+the `quota-ring` row in your profile's `cordis.patch.yml`:
 
-```js
-globalThis.__DSH_QUOTA_RING_CONFIG__ = {
-  baseURL: 'http://127.0.0.1:3065/v1',
-  apiKey: 'sk-a2a-...',   // 可选；带上后按 Key 的 allowedProviders 过滤
-}
+```yaml
+- insert:
+    - id: quota-ring
+      name: 'dsh-quota-ring'
+      config:
+        provider: bohrium            # DSH provider id for the Bohrium quota source
+        apiKeyEnv: BOHRIUM_API_KEY   # credential name in ~/.dsh/.credentials.yaml
+        modelGateway:
+          baseURL: http://127.0.0.1:3065/v1
+          providers:                 # gateway provider id -> credential name
+            qoder: A2API_KEY_QODER
+            trae: A2API_KEY_TRAE
+            workbuddy: A2API_KEY_WORKBUDDY
+            workbuddy-intl: A2API_KEY_WORKBUDDY_INTL
 ```
 
-## 开发
+`baseURL` must be loopback HTTP (the Host half rejects anything else). Credential names are only read
+by the Host; they are never sent to the browser.
+
+## Install / 安装
+
+From the Plugins page: **Add plugin** → paste the Git URL, or install the packed tarball.
 
 ```bash
-npm install
-npm run build     # 产出 lib/client.js 与 lib/index.js
+# as a profile dependency (recommended: pin a full commit for reproducible installs)
+dsh plugin --profile web add git+https://github.com/BandieraRossa/dsh-quota-ring.git#<full-commit-sha>
 ```
 
-## 安装
-
-在 DSH profile 的 `package.json` 里：
+Or from a local checkout:
 
 ```json
 {
-  "dsh": {
-    "profile": {
-      "bundles": ["dsh-quota-ring", "..."]
-    }
-  },
-  "dependencies": {
-    "dsh-quota-ring": "link:/home/bandiera/dsh-quota-ring"
-  }
+  "dependencies": { "dsh-quota-ring": "link:/absolute/path/to/dsh-quota-ring" }
 }
 ```
 
-然后重启 `dsh web`。
+Then restart `dsh web`. A linked checkout uses its own `lib/`, so run `npm run build` after changing
+`src/`.
 
-## 实现说明
+## Development / 开发
 
-挂载点是 `conversation.input.model.label` —— DSH 官方文档化的 inline 单值插槽，
-owner 会传入当前 `{ provider, model, placement, selected }`。这是唯一无需改动
-DSH 本体就能在模型名旁插入元素的扩展点。
+```bash
+npm install
+npm run build     # src/ -> lib/index.js (Host) + lib/client.js (browser)
+npm test          # 52 unit tests
+npm run verify    # offline render self-check with a fake React runtime
+```
+
+`lib/client.js` is a self-contained `window.__ModuleLoader__` bundle; `lib/_body.js` is an
+intermediate the build writes and does not need to be published.
+
+## Implementation notes / 实现说明
+
+- Mount point: `conversation.input.model.label` — a documented inline single-value slot. **It is
+  replacement-semantics**: a contributor must render the model name itself, or the name disappears.
+- The client bundle is built with `jsx: 'automatic'`; classic mode looks for a global `React` that
+  the host does not provide.
+- Quota requests carry a 10 s timeout that covers the **whole response body**, not just headers —
+  otherwise one stuck source pins `inflight` forever and starves the other source.
+- `document.hidden` pauses polling; becoming visible refreshes immediately.
+
+## Limitations / 已知限制
+
+- Only providers configured in `modelGateway.providers` get a ring; others show none (not an error).
+- A provider with `ratio: null` shows a gray ring — the gateway knows the remaining amount but not a
+  total.
+- The multiplier suffix comes from the gateway's `credits` field. If the gateway stops publishing
+  `credits`, names fall back to the plain model name.
+- No ring for `zcode` when its catalog is empty (`meta.source: none`).
 
 ## License
 
