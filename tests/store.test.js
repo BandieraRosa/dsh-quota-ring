@@ -585,3 +585,46 @@ test('remembers a customized Bohrium provider even when its first request fails'
   assert.deepEqual(store.get('bohrium'), empty('unsupported'))
 })
 
+test('maps minimax to minimax-code by default while preferring exact provider ids', async (t) => {
+  const { store } = setup({
+    gateway: [
+      response({ providers: { 'minimax-code': quota(2194.19, 2200, 0.997359, 3_000) } }),
+      response({
+        providers: {
+          minimax: quota(10, 100, 0.1, 4_000),
+          'minimax-code': quota(2194.19, 2200, 0.997359, 3_000),
+        },
+      }),
+    ],
+    bohrium: response(plan()),
+  })
+  t.after(() => store.stop())
+
+  await store.refresh()
+  assert.equal(store.get('minimax').status, 'ok')
+  assert.equal(store.get('minimax').remaining, 2194.19)
+  assert.equal(store.get('minimax').total, 2200)
+
+  await store.refresh()
+  assert.equal(store.get('minimax').remaining, 10)
+  assert.equal(store.get('minimax-code').remaining, 2194.19)
+})
+
+test('supports custom or disabled gatewayAliases', async (t) => {
+  const disabled = setup({
+    gateway: response({ providers: { 'minimax-code': quota(2194.19, 2200, 0.997359, 3_000) } }),
+    bohrium: response(plan()),
+  }, { gatewayAliases: {} })
+  t.after(() => disabled.store.stop())
+  await disabled.store.refresh()
+  assert.deepEqual(disabled.store.get('minimax'), empty('unsupported'))
+
+  const custom = setup({
+    gateway: response({ providers: { 'scnet-alias-target': quota(50, 100, 0.5, 3_000) } }),
+    bohrium: response(plan()),
+  }, { gatewayAliases: { scnet: 'scnet-alias-target' } })
+  t.after(() => custom.store.stop())
+  await custom.store.refresh()
+  assert.equal(custom.store.get('scnet').ratio, 0.5)
+})
+

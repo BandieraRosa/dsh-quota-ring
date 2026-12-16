@@ -29,6 +29,7 @@ export const inject = ['slots']
 export function apply(ctx, config = {}) {
   const store = createQuotaStore({
     bohriumProviderIds: [config.provider || 'bohrium'],
+    gatewayAliases: config.gatewayAliases,
   })
   const pricingStore = createPricingStore()
 

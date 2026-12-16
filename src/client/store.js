@@ -10,6 +10,9 @@
 const REFRESH_MS = 30_000
 const REQUEST_TIMEOUT_MS = 10_000
 const BALANCE_PATH = '/api/quota-ring/balance'
+const DEFAULT_GATEWAY_ALIASES = {
+  minimax: 'minimax-code',
+}
 
 function resolveGateway() {
   const cfg = globalThis.__DSH_QUOTA_RING_CONFIG__
@@ -60,6 +63,14 @@ export function createQuotaStore(options = {}) {
   const byProvider = new Map()
   const bohriumProviders = new Set((options.bohriumProviderIds || ['bohrium'])
     .map(id => String(id).toLowerCase()))
+  const rawAliases = options.gatewayAliases === undefined ? DEFAULT_GATEWAY_ALIASES : options.gatewayAliases
+  const gatewayAliases = new Map(
+    rawAliases && typeof rawAliases === 'object' && !Array.isArray(rawAliases)
+      ? Object.entries(rawAliases)
+        .filter(([from, to]) => typeof from === 'string' && typeof to === 'string' && from.trim() && to.trim())
+        .map(([from, to]) => [from.trim().toLowerCase(), to.trim().toLowerCase()])
+      : [],
+  )
   const listeners = new Set()
   const sources = {
     gateway: { status: 'loading' },
@@ -257,10 +268,10 @@ export function createQuotaStore(options = {}) {
     get(providerId) {
       if (!providerId) return undefined
       const id = String(providerId).toLowerCase()
-      const entry = byProvider.get(id)
+      const alias = gatewayAliases.get(id)
+      const entry = byProvider.get(id) ?? (alias ? byProvider.get(alias) : undefined)
       if (entry) return publicSnapshot(entry)
-      const sourceName = byProvider.get(id)?.source
-        || (bohriumProviders.has(id) ? 'bohrium' : 'gateway')
+      const sourceName = bohriumProviders.has(id) ? 'bohrium' : 'gateway'
       const source = sources[sourceName]
       return empty(source.status === 'ok' ? 'unsupported' : source.status)
     },

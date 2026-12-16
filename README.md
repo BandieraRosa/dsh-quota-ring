@@ -129,9 +129,8 @@ intermediate the build writes and does not need to be published.
 
 ## Limitations / 已知限制
 
-- Only providers configured in `modelGateway.providers` get a ring; others show none (not an error).
-- A provider with `ratio: null` shows a gray ring — the gateway knows the remaining amount but not a
-  total.
+- `modelGateway.providers` only scopes native multiplier metadata (`qoder`, `trae`, `workbuddy`, `workbuddy-intl`); quota rings read every provider returned by `/v1/quota` (mapping `minimax` to `minimax-code` by default, configurable via `gatewayAliases`).
+- A provider with `ratio: null` or not present in `/v1/quota` shows a gray ring (`—` when unsupported or no reading is available).
 - The multiplier suffix comes from the gateway's `credits` field. If the gateway stops publishing
   `credits`, names fall back to the plain model name.
 - No ring for `zcode` when its catalog is empty (`meta.source: none`).
