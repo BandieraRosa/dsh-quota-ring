@@ -10,16 +10,9 @@
 const REFRESH_MS = 30_000
 const REQUEST_TIMEOUT_MS = 10_000
 const BALANCE_PATH = '/api/quota-ring/balance'
+const QUOTA_PATH = '/api/quota-ring/quota'
 const DEFAULT_GATEWAY_ALIASES = {
   minimax: 'minimax-code',
-}
-
-function resolveGateway() {
-  const cfg = globalThis.__DSH_QUOTA_RING_CONFIG__
-  if (cfg && typeof cfg.baseURL === 'string') {
-    return { baseURL: cfg.baseURL.replace(/\/$/, ''), apiKey: cfg.apiKey }
-  }
-  return { baseURL: 'http://127.0.0.1:3065/v1', apiKey: undefined }
 }
 
 function empty(status) {
@@ -131,10 +124,12 @@ export function createQuotaStore(options = {}) {
   }
 
   async function refreshGateway() {
-    const { baseURL, apiKey } = resolveGateway()
-    const headers = { accept: 'application/json' }
-    if (apiKey) headers.authorization = 'Bearer ' + apiKey
-    const body = await request(baseURL + '/quota', { headers, credentials: 'omit' })
+    // Host aggregates the gateway's read-only SQLite snapshot and serves it on
+    // this same-origin route: no API key or cross-origin CORS is needed.
+    const body = await request(QUOTA_PATH, {
+      headers: { accept: 'application/json' },
+      credentials: 'same-origin',
+    })
     if (body?.ok === false) throw new Error('Agent2API quota unavailable')
     const providers = body && body.providers
     if (!providers || typeof providers !== 'object' || Array.isArray(providers)) {

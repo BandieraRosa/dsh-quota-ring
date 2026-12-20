@@ -3,8 +3,11 @@
  *
  * 浏览器侧要画额度圆环，但两个数据源的性质不同：
  *
- * 1. Agent2API（qoder / trae / workbuddy / workbuddy-intl）
- *    走 `GET /v1/quota`，本机 3065，且带 CORS，浏览器可直连。
+ * 1. Agent2API（qoder / trae / workbuddy / workbuddy-intl / minimax-code / scnet / longcat）
+ *    额度读数缓存在网关 SQLite 的 account_usage_records 表。Host 半身以只读方式
+ *    打开该库（只查 accounts 与 account_usage_records 两张表，绝不触碰存有
+ *    网关 Key 的 kv 表），按 provider 聚合后经同源路由 /api/quota-ring/quota
+ *    下发给浏览器 —— 不依赖本地 /v1/quota 补丁、不需要 Key、不需要跨源 CORS。
  *
  * 2. Bohrium（直连上游 open.bohrium.com）
  *    走 `GET /v1/billing/balance`。实测上游**没有放 CORS**
@@ -25,6 +28,7 @@
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { DEFAULT_GATEWAY_DB_PATH, readGatewayQuota } from './gateway-quota.js'
 
 /** 上游额度接口。注意：不能带查询参数，也不能带结尾斜杠（都会 404/400）。 */
 const BALANCE_URL = 'https://open.bohrium.com/openapi/model-gateway/v1/billing/balance'
@@ -37,6 +41,9 @@ export const BALANCE_PATH = '/api/quota-ring/balance'
 
 /** Provider-scoped model metadata for the label-side multiplier renderer. */
 export const MODELS_PATH = '/api/quota-ring/models'
+
+/** Provider-level quota snapshot aggregated by the Host from the gateway DB. */
+export const QUOTA_PATH = '/api/quota-ring/quota'
 
 const DEFAULT_MODEL_PROVIDERS = {
   qoder: 'A2API_KEY_QODER',
@@ -161,10 +168,27 @@ export function apply(ctx, config = {}, dependencies = {}) {
   const envName = config.apiKeyEnv || 'BOHRIUM_API_KEY'
   const providerId = (config.provider || 'bohrium').toLowerCase()
   const gateway = modelGatewayConfig(config)
+  const gatewayDbPath = typeof config.gatewayDbPath === 'string' && config.gatewayDbPath.trim()
+    ? config.gatewayDbPath
+    : DEFAULT_GATEWAY_DB_PATH
   const modelCache = new Map()
   const modelInflight = new Map()
 
   let cache = null // { at, payload }
+
+  async function fetchQuota() {
+    try {
+      const snapshot = readGatewayQuota(gatewayDbPath)
+      return { ok: true, ...snapshot, fetchedAt: now() }
+    } catch (error) {
+      // Keep diagnostics out of the browser: expose only a stable error code.
+      const message = error instanceof Error ? error.message : ''
+      const safeError = message === 'gateway_db_missing' || message === 'gateway_db_path_missing'
+        ? message
+        : 'gateway_db_error'
+      return { ok: false, error: safeError }
+    }
+  }
 
   async function fetchBalance() {
     const now = Date.now()
@@ -275,6 +299,30 @@ export function apply(ctx, config = {}, dependencies = {}) {
     })
     return () => { if (typeof dispose === 'function') dispose() }
   }, 'quota-ring.models-route')
+
+  // ctx.effect 把注册与注销绑在一起：插件卸载或 Context 销毁时自动摘掉路由，
+  // 避免同一路径残留导致下次加载报 "already registered"。
+  ctx.effect(() => {
+    const dispose = ctx.connection.fetch.register({
+      path: QUOTA_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      async fetch() {
+        const payload = await fetchQuota()
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            // 同源，无需 CORS；显式禁缓存，避免浏览器缓存压过网关库的实时读数
+            'cache-control': 'no-store',
+          },
+        })
+      },
+    })
+    return () => {
+      if (typeof dispose === 'function') dispose()
+    }
+  }, 'quota-ring.quota-route')
 
   // ctx.effect 把注册与注销绑在一起：插件卸载或 Context 销毁时自动摘掉路由，
   // 避免同一路径残留导致下次加载报 "already registered"。

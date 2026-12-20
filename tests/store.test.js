@@ -196,6 +196,25 @@ test('keeps the no-argument production constructor and starts with loading snaps
   assert.equal(calls.length, 0)
 })
 
+test('reads gateway quota from the same-origin Host route without API keys', async (t) => {
+  const { store, calls } = setup({
+    gateway: response({
+      ok: true,
+      fetchedAt: 5_000,
+      providers: { qoder: quota(40, 100, 0.4, 1_111) },
+    }),
+    bohrium: response(plan()),
+  })
+  t.after(() => store.stop())
+  await store.refresh()
+
+  const gatewayCall = calls.find(call => call.source === 'gateway')
+  assert.equal(gatewayCall.url, '/api/quota-ring/quota')
+  assert.equal(gatewayCall.options.credentials, 'same-origin')
+  assert.equal(gatewayCall.options.headers.authorization, undefined)
+  assert.equal(store.get('qoder').remaining, 40)
+})
+
 test('normalizes gateway, plan, and pay-as-you-go provider snapshots', async (t) => {
   const first = setup({
     gateway: response({ providers: { Qoder: quota(40, 100, 0.4, 1_111) } }),

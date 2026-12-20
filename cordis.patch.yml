@@ -4,12 +4,15 @@
 # 并绑定在 name 为裸包名的这一行上（子路径行不会携带半身）。
 #
 # config 说明：
-#   provider  —— 该额度源对应的 DSH provider id（默认 bohrium）
-#   apiKeyEnv —— 从 ~/.dsh/.credentials.yaml 里读哪一项（默认 BOHRIUM_API_KEY）
+#   gatewayDbPath —— 网关 SQLite 路径（默认 /opt/ai-gateway/agent2api/data/agent2api.db），
+#                    Host 只读打开、只查 accounts / account_usage_records 两表
+#   provider      —— 该额度源对应的 DSH provider id（默认 bohrium）
+#   apiKeyEnv     —— 从 ~/.dsh/.credentials.yaml 里读哪一项（默认 BOHRIUM_API_KEY）
 - insert:
     - id: quota-ring
       name: 'dsh-quota-ring'
       config:
+        gatewayDbPath: /opt/ai-gateway/agent2api/data/agent2api.db
         provider: bohrium
         apiKeyEnv: BOHRIUM_API_KEY
         # Agent2API 原生模型元数据；Key 名称只在 Host 使用，不下发到浏览器。

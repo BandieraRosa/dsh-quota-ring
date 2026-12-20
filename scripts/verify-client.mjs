@@ -52,9 +52,14 @@ globalThis.fetch = async (url) => {
       remainingPercent: 98, expiresAt: '2027-01-10T00:00:00Z', fetchedAt: Date.now(),
     }) }
   }
-  return { ok: true, status: 200, json: async () => ({ providers: {
-    qoder: { remaining: 98, total: 100, ratio: 0.98, updatedAt: Date.now(), stale: false },
-  } }) }
+  if (String(url) === '/api/quota-ring/quota') {
+    return { ok: true, status: 200, json: async () => ({
+      ok: true, fetchedAt: Date.now(), providers: {
+        qoder: { remaining: 98, total: 100, ratio: 0.98, updatedAt: Date.now(), stale: false },
+      },
+    }) }
+  }
+  throw new Error('unexpected verify fetch: ' + url)
 }
 globalThis.window = {
   __ModuleLoader__: {
@@ -202,7 +207,7 @@ assert.deepEqual([...new Set(modelReads)].sort(), [
   '/api/quota-ring/models?provider=workbuddy',
   '/api/quota-ring/models?provider=workbuddy-intl',
 ])
-assert.ok(verifyFetchUrls.some(url => url.endsWith('/v1/quota')))
+assert.ok(verifyFetchUrls.includes('/api/quota-ring/quota'))
 assert.ok(verifyFetchUrls.includes('/api/quota-ring/balance'))
 if (typeof dispose === 'function') dispose()
 globalThis.fetch = originalFetch
