@@ -62,7 +62,7 @@ read-only, joins `accounts` with `account_usage_records`, and aggregates per pro
 - `ratio` = `remaining / total` when `total > 0`, otherwise `null`
 - `updatedAt` = latest successful reading, `stale` = some account has no reading
 
-The browser polls the same-origin route `/api/quota-ring/quota` every 30 seconds. Upstream polling
+The browser polls the same-origin route `/api/quota-ring/quota` every 30 seconds. Like every DSH `/api/*` route it requires the browser session cookie; a bare `curl` gets `401 unauthorized`. Upstream polling
 stays entirely under Agent2API's own throttling — **looking at the ring can never cause upstream
 rate-limiting**, and no API key or cross-origin CORS is involved.
 
