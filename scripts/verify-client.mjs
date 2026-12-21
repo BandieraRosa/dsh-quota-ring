@@ -189,7 +189,13 @@ const failed = formatQuota('bohrium', { ...base, status: 'unavailable' }, 'trigg
 assert.equal(failed.compact, '—')
 assert.match(failed.detail, /自动重试/)
 assert.doesNotMatch(failed.detail, /0%/)
-console.log('✓ 比例、到期、过期与失败语义')
+const errored = formatQuota('qoder', { ...base, status: 'error', accountError: true }, 'trigger')
+assert.equal(errored.compact, '!')
+assert.notEqual(errored.compact, '98%', 'an errored account must never look healthy')
+assert.match(errored.detail, /账号已掉线或刷新失败，请检查网关登录态/)
+assert.match(errored.detail, /上次缓存：剩余 98%/)
+assert.equal(formatQuota('qoder', { ...base, status: 'error', accountError: true }, 'option').compact, null)
+console.log('✓ 比例、到期、过期、失败与掉线告警语义')
 
 // Exercise the remaining provider routes directly. This avoids treating the
 // lightweight React stub as a full renderer or browser integration test.

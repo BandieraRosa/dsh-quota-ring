@@ -17,7 +17,8 @@ const COLORS = {
   muted: 'var(--dsw-alias-label-dimmed, #9ca3af)',
 }
 
-function toneOf(ratio) {
+function toneOf(ratio, data) {
+  if (data?.status === 'error' || data?.accountError === true) return 'low'
   if (ratio === null) return 'muted'
   if (ratio > 0.5) return 'ok'
   if (ratio >= 0.2) return 'warn'
@@ -39,7 +40,8 @@ export function QuotaRing({ providerId, store, placement = 'trigger' }) {
   const data = store ? store.get(providerId) : undefined
   const formatted = formatQuota(providerId, data, placement)
   const ratio = formatted.fillRatio
-  const color = COLORS[toneOf(ratio)]
+  const errored = data?.status === 'error' || data?.accountError === true
+  const color = COLORS[toneOf(ratio, data)]
 
   return (
     <span
@@ -81,7 +83,11 @@ export function QuotaRing({ providerId, store, placement = 'trigger' }) {
           />
         )}
       </svg>
-      {formatted.compact === null ? null : <span>{formatted.compact}</span>}
+      {formatted.compact === null ? null : (
+        <span style={errored ? { color: COLORS.low, fontWeight: 600 } : undefined}>
+          {formatted.compact}
+        </span>
+      )}
     </span>
   )
 }

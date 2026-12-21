@@ -45,6 +45,51 @@ test('stale data stays visible and retains the last successful update', () => {
   assert.doesNotMatch(value.detail, /部分账号/)
 })
 
+test('errored or signed-out accounts never show a healthy compact percentage', () => {
+  const value = format({
+    ...base,
+    status: 'error',
+    accountError: true,
+    remaining: 99,
+    total: 100,
+    ratio: 0.99,
+  })
+  assert.equal(value.compact, '!')
+  assert.notEqual(value.compact, '99%')
+  assert.match(value.detail, /账号已掉线或刷新失败，请检查网关登录态/)
+  assert.match(value.detail, /上次缓存：剩余 99 \/ 100（99%）/)
+  assert.match(value.detail, /刚刚更新/)
+  assert.equal(value.fillRatio, 0.99)
+
+  const option = format({
+    ...base,
+    status: 'error',
+    accountError: true,
+    remaining: 99,
+    total: 100,
+    ratio: 0.99,
+  }, 'option')
+  assert.equal(option.compact, null)
+  assert.match(option.detail, /账号已掉线或刷新失败/)
+  assert.match(option.detail, /99%/)
+})
+
+test('accountError alone triggers the alert and an empty cache still fills the bad ring', () => {
+  const value = format({
+    ...base,
+    status: 'ok',
+    accountError: true,
+    remaining: null,
+    total: null,
+    ratio: null,
+    updatedAt: null,
+  })
+  assert.equal(value.compact, '!')
+  assert.equal(value.fillRatio, 1)
+  assert.match(value.detail, /账号已掉线或刷新失败/)
+  assert.doesNotMatch(value.detail, /上次缓存/)
+})
+
 test('loading, unavailable, and unsupported have distinct accessible copy', () => {
   assert.equal(format({ ...base, status: 'loading', updatedAt: null }).compact, '…')
   assert.match(format({ ...base, status: 'loading', updatedAt: null }).detail, /查询中…/)

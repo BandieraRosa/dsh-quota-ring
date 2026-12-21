@@ -14,10 +14,16 @@ function tempDb(rows) {
     CREATE TABLE accounts (id TEXT PRIMARY KEY, provider TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL, added_at INTEGER NOT NULL, data TEXT NOT NULL);
     CREATE TABLE account_usage_records (account_id TEXT PRIMARY KEY, usage TEXT, error TEXT, code TEXT, remaining REAL, unlimited INTEGER NOT NULL DEFAULT 0, last_success_at INTEGER NOT NULL DEFAULT 0, last_attempt_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, query_config TEXT NOT NULL DEFAULT '', query_request_id TEXT NOT NULL DEFAULT '', diagnostics TEXT);
   `)
-  const insertAccount = db.prepare('INSERT INTO accounts VALUES (?, ?, 0, 1, 0, ?)')
-  const insertUsage = db.prepare('INSERT INTO account_usage_records (account_id, usage, remaining, unlimited, last_success_at) VALUES (?, ?, ?, ?, ?)')
+  const insertAccount = db.prepare(
+    'INSERT INTO accounts (id, provider, priority, enabled, added_at, data) VALUES (?, ?, 0, ?, 0, ?)',
+  )
+  const insertUsage = db.prepare(
+    `INSERT INTO account_usage_records
+       (account_id, usage, remaining, unlimited, last_success_at, error, last_attempt_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  )
   for (const row of rows) {
-    insertAccount.run(row.id, row.provider ?? '', '{}')
+    insertAccount.run(row.id, row.provider ?? '', row.enabled ?? 1, '{}')
     if (row.usage !== undefined) {
       insertUsage.run(
         row.id,
@@ -25,6 +31,8 @@ function tempDb(rows) {
         row.remaining ?? null,
         row.unlimited ? 1 : 0,
         row.lastSuccess ?? 0,
+        row.error ?? null,
+        row.lastAttempt ?? 0,
       )
     }
   }
@@ -77,15 +85,15 @@ test('aggregateQuota sums per provider, tracks freshness and derives ratio', () 
   ])
   assert.deepEqual(out.providers.qoder, {
     remaining: 1200, total: 2000, ratio: 0.6, updatedAt: 3000,
-    accounts: 3, accountsWithReading: 2, stale: true,
+    accounts: 3, accountsWithReading: 2, accountsWithError: 0, accountError: false, stale: true,
   })
   assert.deepEqual(out.providers.workbuddy, {
     remaining: 821, total: 3240, ratio: 821 / 3240, updatedAt: 6000,
-    accounts: 3, accountsWithReading: 3, stale: false,
+    accounts: 3, accountsWithReading: 3, accountsWithError: 0, accountError: false, stale: false,
   })
   assert.deepEqual(out.providers.unlimited, {
     remaining: 0, total: 0, ratio: null, updatedAt: 0,
-    accounts: 1, accountsWithReading: 0, stale: true,
+    accounts: 1, accountsWithReading: 0, accountsWithError: 0, accountError: false, stale: true,
   })
 })
 
@@ -96,7 +104,97 @@ test('aggregateQuota derives missing remaining from usage and ignores failed row
   ])
   assert.deepEqual(out.providers.trae, {
     remaining: 12.5, total: 50, ratio: 0.25, updatedAt: 1000,
-    accounts: 2, accountsWithReading: 1, stale: true,
+    accounts: 2, accountsWithReading: 1, accountsWithError: 0, accountError: false, stale: true,
+  })
+})
+
+test('aggregateQuota surfaces cached errors without leaking raw error text', () => {
+  const out = aggregateQuota([
+    {
+      provider: 'qoder',
+      enabled: 1,
+      remaining: 99,
+      unlimited: 0,
+      last_success_at: 1_000,
+      last_attempt_at: 2_000,
+      error: '401 unauthorized: token signed out',
+      usage: JSON.stringify({ quotaSources: [{ total: 100 }] }),
+    },
+  ])
+  assert.deepEqual(out.providers.qoder, {
+    remaining: 99,
+    total: 100,
+    ratio: 0.99,
+    updatedAt: 1_000,
+    accounts: 1,
+    accountsWithReading: 1,
+    accountsWithError: 1,
+    accountError: true,
+    stale: true,
+  })
+  assert.equal(Object.hasOwn(out.providers.qoder, 'error'), false)
+  assert.doesNotMatch(JSON.stringify(out), /401|unauthorized|signed out/)
+})
+
+test('aggregateQuota treats a newer failed attempt as stale even without an error text', () => {
+  const out = aggregateQuota([
+    {
+      provider: 'qoder',
+      enabled: 1,
+      remaining: 90,
+      unlimited: 0,
+      last_success_at: 1_000,
+      last_attempt_at: 2_000,
+      usage: JSON.stringify({ quotaSources: [{ total: 100 }] }),
+    },
+    {
+      provider: 'trae',
+      enabled: 1,
+      remaining: 50,
+      unlimited: 0,
+      last_success_at: 2_000,
+      last_attempt_at: 2_000,
+      usage: JSON.stringify({ quotaSources: [{ total: 100 }] }),
+    },
+  ])
+  assert.equal(out.providers.qoder.stale, true)
+  assert.equal(out.providers.qoder.accountError, false)
+  assert.equal(out.providers.qoder.accountsWithError, 0)
+  assert.equal(out.providers.trae.stale, false)
+
+  const noSuccess = aggregateQuota([
+    {
+      provider: 'minimax-code',
+      enabled: 1,
+      last_attempt_at: 2_000,
+    },
+  ])
+  assert.equal(noSuccess.providers['minimax-code'].stale, true)
+})
+
+test('aggregateQuota ignores errors and attempts from disabled accounts', () => {
+  const out = aggregateQuota([
+    {
+      provider: 'qoder',
+      enabled: 0,
+      remaining: 99,
+      unlimited: 0,
+      last_success_at: 1_000,
+      last_attempt_at: 2_000,
+      error: '401 unauthorized',
+      usage: JSON.stringify({ quotaSources: [{ total: 100 }] }),
+    },
+  ])
+  assert.deepEqual(out.providers.qoder, {
+    remaining: 99,
+    total: 100,
+    ratio: 0.99,
+    updatedAt: 1_000,
+    accounts: 1,
+    accountsWithReading: 1,
+    accountsWithError: 0,
+    accountError: false,
+    stale: false,
   })
 })
 
@@ -113,6 +211,32 @@ test('readGatewayQuota reads only cached rows and reports missing databases', ()
     assert.equal(snapshot.providers.qoder.accounts, 2)
     assert.equal(snapshot.providers.qoder.stale, false)
     assert.throws(() => readGatewayQuota(join(dir, 'missing.db')), /gateway_db_missing/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('readGatewayQuota marks an errored account before refreshing stale cached quota', () => {
+  const { dir, path } = tempDb([
+    {
+      id: 'a1',
+      provider: 'qoder',
+      usage: { quotaSources: [{ total: 100 }] },
+      remaining: 99,
+      lastSuccess: 1_000,
+      lastAttempt: 2_000,
+      error: '401 signed out',
+    },
+    { id: 'a2', provider: 'qoder', usage: { available: 50 }, remaining: 50, lastSuccess: 2_000 },
+  ])
+  try {
+    const snapshot = readGatewayQuota(path)
+    assert.equal(snapshot.providers.qoder.accountsWithError, 1)
+    assert.equal(snapshot.providers.qoder.accountError, true)
+    assert.equal(snapshot.providers.qoder.stale, true)
+    assert.equal(snapshot.providers.qoder.remaining, 149)
+    assert.equal(Object.hasOwn(snapshot.providers.qoder, 'error'), false)
+    assert.doesNotMatch(JSON.stringify(snapshot), /401|signed out/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

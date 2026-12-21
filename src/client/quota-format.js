@@ -74,6 +74,32 @@ export function formatQuota(providerId, data, placement = 'trigger', options = {
     ? remaining / total
     : null)
 
+  // Signed-out / failed-refresh accounts must never look healthy, even when a
+  // stale cached ratio is still available for the tooltip.
+  if (data.status === 'error' || data.accountError === true) {
+    const parts = ['账号已掉线或刷新失败，请检查网关登录态']
+    if (remaining !== null && total !== null && total > 0) {
+      const percent = Math.round(Math.max(0, Math.min(1, effectiveRatio)) * 100)
+      parts.push('上次缓存：剩余 ' + number.format(remaining) + ' / '
+        + number.format(total) + '（' + percent + '%）')
+    } else if (ratio !== null) {
+      const percent = Math.round(Math.max(0, Math.min(1, ratio)) * 100)
+      parts.push('上次缓存：剩余 ' + percent + '%')
+    } else if (balance !== null) {
+      parts.push('上次缓存：余额 ' + currency.format(balance))
+      if (photon !== null) parts.push('光子 ' + number.format(photon))
+    }
+    const updated = formatUpdatedAt(data.updatedAt, now, locale)
+    if (updated) parts.push(updated)
+    return {
+      compact: showCompact ? '!' : null,
+      detail: who + '：' + parts.join(' · '),
+      // Without a cached ratio a full red ring is louder and safer than no
+      // ring at all; callers treat an error as red regardless of this value.
+      fillRatio: effectiveRatio === null || effectiveRatio <= 0 ? 1 : Math.min(1, effectiveRatio),
+    }
+  }
+
   if (remaining !== null && total !== null && total > 0) {
     const percent = Math.round(Math.max(0, Math.min(1, effectiveRatio)) * 100)
     compact = percent + '%'

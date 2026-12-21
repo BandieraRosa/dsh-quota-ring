@@ -7,7 +7,7 @@
  * provider-level snapshot the ring consumes:
  *
  *   accounts(id, provider, enabled)
- *   account_usage_records(account_id, usage, remaining, unlimited, last_success_at)
+ *   account_usage_records(account_id, usage, remaining, unlimited, last_success_at, last_attempt_at, error)
  *
  * It never opens the database for writing and never reads the `kv` table
  * (which holds gateway API keys and panel secrets). The aggregation mirrors
@@ -16,7 +16,9 @@
  *               the projection column is null, matching the gateway reader)
  *   total     = sum of usageTotal() per account
  *   ratio     = remaining / total when total > 0, otherwise null
- *   stale     = accountsWithReading < accounts
+ *   stale     = accountsWithReading < accounts, or an enabled account reported
+ *               an upstream error / a failed attempt newer than its last success
+ *   accountError = at least one enabled account currently reports an error
  *
  * One structural difference: account rows are counted straight from `accounts`,
  * while the gateway's in-memory view omits rows that fail decryption. A corrupt
@@ -197,8 +199,9 @@ function normalizeProvider(raw) {
 
 /**
  * Aggregate account rows into the provider snapshot shape consumed by the
- * client store. Rows are `{ provider, remaining, unlimited, last_success_at, usage }`.
- * `usage` may be a JSON string or an already-parsed object.
+ * client store. Rows are `{ provider, remaining, unlimited, last_success_at,
+ * last_attempt_at, error, enabled, usage }`. `usage` may be a JSON string or an
+ * already-parsed object. Raw `error` text is deliberately never returned.
  */
 export function aggregateQuota(rows) {
   const providers = new Map()
@@ -208,10 +211,33 @@ export function aggregateQuota(rows) {
     const provider = normalizeProvider(row.provider)
     let entry = providers.get(provider)
     if (!entry) {
-      entry = { remaining: 0, total: 0, updatedAt: 0, accounts: 0, withReading: 0 }
+      entry = {
+        remaining: 0,
+        total: 0,
+        updatedAt: 0,
+        accounts: 0,
+        withReading: 0,
+        withError: 0,
+        attemptFailed: false,
+      }
       providers.set(provider, entry)
     }
     entry.accounts += 1
+
+    // Missing `enabled` means enabled: older callers/tests only pass quota
+    // fields. Disabled accounts must not turn the provider into an alert.
+    const enabled = row.enabled === undefined ? true : Number(row.enabled) !== 0
+    const lastSuccess = Number(row.last_success_at)
+    const safeLastSuccess = Number.isFinite(lastSuccess) ? lastSuccess : 0
+    if (enabled) {
+      if (typeof row.error === 'string' && row.error.trim().length > 0) {
+        entry.withError += 1
+      }
+      const lastAttempt = Number(row.last_attempt_at)
+      if (Number.isFinite(lastAttempt) && lastAttempt > safeLastSuccess && lastAttempt > 0) {
+        entry.attemptFailed = true
+      }
+    }
 
     let usage = row.usage
     if (typeof usage === 'string') {
@@ -219,7 +245,6 @@ export function aggregateQuota(rows) {
     }
     if (!usage || typeof usage !== 'object' || Array.isArray(usage)) usage = null
 
-    const lastSuccess = Number(row.last_success_at)
     if (!Number.isFinite(lastSuccess) || lastSuccess === 0) continue
 
     // Mirrors row_to_record(): derive from usage only when the projection is
@@ -249,7 +274,9 @@ export function aggregateQuota(rows) {
       updatedAt: entry.updatedAt,
       accounts: entry.accounts,
       accountsWithReading: entry.withReading,
-      stale: entry.withReading < entry.accounts,
+      accountsWithError: entry.withError,
+      accountError: entry.withError > 0,
+      stale: entry.withReading < entry.accounts || entry.withError > 0 || entry.attemptFailed,
     }
   }
   return { providers: out }
@@ -269,9 +296,12 @@ export function readGatewayQuota(dbPath = DEFAULT_GATEWAY_DB_PATH) {
     db.exec('PRAGMA busy_timeout = 1000')
     const rows = db.prepare(
       `SELECT a.provider AS provider,
+              a.enabled AS enabled,
               r.remaining AS remaining,
               r.unlimited AS unlimited,
               r.last_success_at AS last_success_at,
+              r.last_attempt_at AS last_attempt_at,
+              r.error AS error,
               r.usage AS usage
          FROM accounts a
          LEFT JOIN account_usage_records r ON r.account_id = a.id`,

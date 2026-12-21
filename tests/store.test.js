@@ -71,6 +71,7 @@ function payg(balance = 12.5, photon = 345, fetchedAt = 2_000, overrides = {}) {
 function empty(status) {
   return {
     status,
+    accountError: false,
     remaining: null,
     total: null,
     ratio: null,
@@ -215,6 +216,53 @@ test('reads gateway quota from the same-origin Host route without API keys', asy
   assert.equal(store.get('qoder').remaining, 40)
 })
 
+test('marks an errored gateway provider while a healthy sibling stays ok', async (t) => {
+  const { store } = setup({
+    gateway: response({
+      ok: true,
+      providers: {
+        qoder: {
+          ...quota(99, 100, 0.99, 1_111),
+          stale: false,
+          accountError: true,
+          accountsWithError: 1,
+        },
+        trae: {
+          ...quota(10, 100, 0.1, 2_222),
+          stale: false,
+          accountError: false,
+          accountsWithError: 0,
+        },
+        'minimax-code': {
+          ...quota(80, 100, 0.8, 3_333),
+          stale: false,
+          accountsWithError: 2,
+        },
+      },
+    }),
+    bohrium: response(plan()),
+  })
+  t.after(() => store.stop())
+  await store.refresh()
+
+  assert.deepEqual(store.get('qoder'), {
+    status: 'error',
+    accountError: true,
+    remaining: 99,
+    total: 100,
+    ratio: 0.99,
+    balance: null,
+    photon: null,
+    expiresAt: null,
+    updatedAt: 1_111,
+  })
+  assert.equal(store.get('trae').status, 'ok')
+  assert.equal(store.get('trae').accountError, false)
+  assert.equal(store.get('minimax-code').status, 'error',
+    'accountsWithError alone must also raise the alert')
+  assert.equal(store.get('minimax-code').accountError, true)
+})
+
 test('normalizes gateway, plan, and pay-as-you-go provider snapshots', async (t) => {
   const first = setup({
     gateway: response({ providers: { Qoder: quota(40, 100, 0.4, 1_111) } }),
@@ -225,6 +273,7 @@ test('normalizes gateway, plan, and pay-as-you-go provider snapshots', async (t)
 
   assert.deepEqual(first.store.get('QODER'), {
     status: 'ok',
+    accountError: false,
     remaining: 40,
     total: 100,
     ratio: 0.4,
@@ -235,6 +284,7 @@ test('normalizes gateway, plan, and pay-as-you-go provider snapshots', async (t)
   })
   assert.deepEqual(first.store.get('bohrium'), {
     status: 'ok',
+    accountError: false,
     remaining: null,
     total: null,
     ratio: 0.25,
@@ -252,6 +302,7 @@ test('normalizes gateway, plan, and pay-as-you-go provider snapshots', async (t)
   await second.store.refresh()
   assert.deepEqual(second.store.get('bohrium'), {
     status: 'ok',
+    accountError: false,
     remaining: null,
     total: null,
     ratio: null,
@@ -313,6 +364,7 @@ test('fails sources independently and preserves only their own stale values', as
   await store.refresh()
   assert.deepEqual(store.get('qoder'), {
     status: 'stale',
+    accountError: false,
     remaining: 40,
     total: 100,
     ratio: 0.4,
@@ -331,6 +383,7 @@ test('fails sources independently and preserves only their own stale values', as
   assert.equal(store.get('qoder').remaining, 80)
   assert.deepEqual(store.get('bohrium'), {
     status: 'stale',
+    accountError: false,
     remaining: null,
     total: null,
     ratio: 0.5,
@@ -646,4 +699,3 @@ test('supports custom or disabled gatewayAliases', async (t) => {
   await custom.store.refresh()
   assert.equal(custom.store.get('scnet').ratio, 0.5)
 })
-

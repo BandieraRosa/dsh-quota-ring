@@ -18,6 +18,7 @@ const DEFAULT_GATEWAY_ALIASES = {
 function empty(status) {
   return {
     status,
+    accountError: false,
     remaining: null,
     total: null,
     ratio: null,
@@ -141,8 +142,11 @@ export function createQuotaStore(options = {}) {
         throw new Error('bad provider payload')
       }
       const stale = value.stale === true
+      const accountError = value.accountError === true
+        || (typeof value.accountsWithError === 'number' && value.accountsWithError > 0)
       return [String(id).toLowerCase(), {
-        status: stale ? 'stale' : 'ok',
+        status: accountError ? 'error' : (stale ? 'stale' : 'ok'),
+        accountError,
         remaining: numberOrNull(value.remaining),
         total: numberOrNull(value.total),
         ratio: numberOrNull(value.ratio),
@@ -210,7 +214,7 @@ export function createQuotaStore(options = {}) {
   function fail(source) {
     sources[source].status = 'unavailable'
     for (const entry of byProvider.values()) {
-      if (entry.source === source) entry.status = 'stale'
+      if (entry.source === source && !entry.accountError) entry.status = 'stale'
     }
   }
 
