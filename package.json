@@ -58,11 +58,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/BandieraRossa/dsh-quota-ring.git"
+    "url": "git+https://github.com/BandieraRosa/dsh-quota-ring.git"
   },
-  "homepage": "https://github.com/BandieraRossa/dsh-quota-ring#readme",
+  "homepage": "https://github.com/BandieraRosa/dsh-quota-ring#readme",
   "bugs": {
-    "url": "https://github.com/BandieraRossa/dsh-quota-ring/issues"
+    "url": "https://github.com/BandieraRosa/dsh-quota-ring/issues"
   },
-  "author": "BandieraRossa"
+  "author": "BandieraRosa"
 }

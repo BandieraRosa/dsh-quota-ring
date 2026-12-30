@@ -174,7 +174,9 @@ export function apply(ctx, config = {}, dependencies = {}) {
   const modelCache = new Map()
   const modelInflight = new Map()
 
-  let cache = null // { at, payload }
+  let lastGoodBalance = null
+  let balanceCache = null // { at, payload }
+  let balanceInflight = null
 
   async function fetchQuota() {
     try {
@@ -191,44 +193,41 @@ export function apply(ctx, config = {}, dependencies = {}) {
   }
 
   async function fetchBalance() {
-    const now = Date.now()
-    if (cache && now - cache.at < CACHE_MS) return cache.payload
+    if (balanceCache && now() - balanceCache.at < CACHE_MS) return balanceCache.payload
+    if (balanceInflight) return balanceInflight.then(result => result.payload)
 
-    const key = readBohriumKey(envName)
-    if (!key) {
-      const payload = { ok: false, error: 'missing_key', provider: providerId }
-      cache = { at: now, payload }
-      return payload
-    }
+    const task = (async () => {
+      const fail = raw => {
+        if (lastGoodBalance) return { payload: { ...lastGoodBalance, stale: true } }
+        const safeError = raw === 'missing_key' || raw === 'timeout' || raw === 'bad_payload' || raw.startsWith('http_')
+          ? raw
+          : 'network'
+        return { payload: { ok: false, error: safeError, provider: providerId } }
+      }
+      const key = readBohriumKey(envName)
+      if (!key) return fail('missing_key')
+      try {
+        const body = await fetchJson(fetchImpl, BALANCE_URL, {
+          headers: { authorization: 'Bearer ' + key, accept: 'application/json' },
+        }, timeoutMs)
+        const data = normalize(body)
+        if (!data) return fail('bad_payload')
+        const ts = now()
+        lastGoodBalance = { ok: true, provider: providerId, ...data, stale: false, fetchedAt: ts }
+        return { payload: lastGoodBalance }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'network'
+        return fail(message)
+      }
+    })()
 
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+    balanceInflight = task
     try {
-      const res = await fetchImpl(BALANCE_URL, {
-        headers: { authorization: 'Bearer ' + key, accept: 'application/json' },
-        signal: controller.signal,
-      })
-      if (!res.ok) {
-        const payload = { ok: false, error: 'http_' + res.status, provider: providerId }
-        cache = { at: now, payload }
-        return payload
-      }
-      const data = normalize(await res.json())
-      const payload = data
-        ? { ok: true, provider: providerId, ...data, fetchedAt: now }
-        : { ok: false, error: 'bad_payload', provider: providerId }
-      cache = { at: now, payload }
-      return payload
-    } catch (error) {
-      const payload = {
-        ok: false,
-        error: error && error.name === 'AbortError' ? 'timeout' : 'network',
-        provider: providerId,
-      }
-      cache = { at: now, payload }
-      return payload
+      const result = await task
+      balanceCache = { at: now(), payload: result.payload }
+      return result.payload
     } finally {
-      clearTimeout(timer)
+      balanceInflight = null
     }
   }
 

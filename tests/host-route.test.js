@@ -133,3 +133,144 @@ test('quota route reports missing database without leaking paths', async () => {
     await disposePlugin?.()
   }
 })
+
+function setupBalance(fetchImpl, options = {}) {
+  const connection = new HostConnectionService(new Context(), [], {})
+  let dispose
+  apply({
+    connection,
+    effect(body) {
+      dispose = body()
+      return () => dispose?.()
+    },
+  }, { provider: 'bohrium', apiKeyEnv: 'DSH_QUOTA_BALANCE_TEST_KEY', ...(options.config || {}) }, {
+    fetchImpl,
+    timeoutMs: options.timeoutMs ?? 1000,
+    now: options.now ?? (() => 1000),
+  })
+  const handler = connection.createSharedFetchHandler('/api')
+  const peer = { principal: { kind: 'owner' } }
+  return {
+    dispose: () => dispose?.(),
+    call() {
+      return handler.fetch(new Request('http://127.0.0.1:3080' + BALANCE_PATH), peer)
+    },
+  }
+}
+
+test('Bohrium balance route respects injected clock, timeoutMs (including hung json body), and coalesces inflight requests', async () => {
+  const previousKey = process.env.DSH_QUOTA_BALANCE_TEST_KEY
+  process.env.DSH_QUOTA_BALANCE_TEST_KEY = 'test-balance-key'
+  let calls = 0
+  let time = 1000
+  const route = setupBalance(async () => {
+    calls++
+    if (calls === 1) return { ok: true, json: () => new Promise(() => {}) }
+    if (calls === 2) throw new Error('sensitive-upstream-detail')
+    return {
+      ok: true,
+      json: async () => ({ remaining_percent: 72, expires_at: '2027-02-01T00:00:00Z' }),
+    }
+  }, { timeoutMs: 15, now: () => time })
+
+  try {
+    const [firstRes, followerRes] = await Promise.all([route.call(), route.call()])
+    const first = await firstRes.json()
+    const follower = await followerRes.json()
+    assert.equal(calls, 1, 'concurrent balance reads must share one upstream request')
+    assert.deepEqual(first, { ok: false, error: 'timeout', provider: 'bohrium' })
+    assert.deepEqual(follower, { ok: false, error: 'timeout', provider: 'bohrium' })
+    assert.equal(follower.payload, undefined, 'inflight wrapper must not leak')
+
+    const cached = await (await route.call()).json()
+    assert.deepEqual(cached, { ok: false, error: 'timeout', provider: 'bohrium' })
+    assert.equal(calls, 1, 'fresh error cache must reuse injected clock')
+
+    time += 60_000
+    const sanitized = await (await route.call()).json()
+    assert.deepEqual(sanitized, { ok: false, error: 'network', provider: 'bohrium' })
+    assert.equal(calls, 2)
+
+    time += 60_000
+    const recovered = await (await route.call()).json()
+    assert.equal(calls, 3)
+    assert.equal(recovered.ok, true)
+    assert.equal(recovered.stale, false)
+    assert.equal(recovered.ratio, 0.72)
+    assert.equal(recovered.fetchedAt, time)
+  } finally {
+    await route.dispose()
+    if (previousKey === undefined) delete process.env.DSH_QUOTA_BALANCE_TEST_KEY
+    else process.env.DSH_QUOTA_BALANCE_TEST_KEY = previousKey
+  }
+})
+
+test('Bohrium balance route preserves last good reading as stale across failures and recovers', async () => {
+  const previousKey = process.env.DSH_QUOTA_BALANCE_TEST_KEY
+  process.env.DSH_QUOTA_BALANCE_TEST_KEY = 'test-balance-key'
+  let calls = 0
+  let time = 5000
+  const route = setupBalance(async () => {
+    calls++
+    if (calls === 1) {
+      return { ok: true, json: async () => ({ remaining_percent: 80, expires_at: '2027-01-10T00:00:00Z' }) }
+    }
+    if (calls === 2) {
+      return { ok: false, status: 502 }
+    }
+    return { ok: true, json: async () => ({ remaining_percent: 65, expires_at: '2027-01-10T00:00:00Z' }) }
+  }, { now: () => time })
+
+  try {
+    const initial = await (await route.call()).json()
+    assert.equal(initial.ok, true)
+    assert.equal(initial.ratio, 0.8)
+    assert.equal(initial.stale, false)
+    assert.equal(initial.fetchedAt, 5000)
+
+    time += 60_000
+    const staleHttp = await (await route.call()).json()
+    assert.equal(calls, 2)
+    assert.equal(staleHttp.ok, true)
+    assert.equal(staleHttp.stale, true)
+    assert.equal(staleHttp.ratio, 0.8)
+    assert.equal(staleHttp.fetchedAt, 5000)
+
+    time += 1000
+    const staleCached = await (await route.call()).json()
+    assert.equal(calls, 2, 'stale fallback should be cached for CACHE_MS')
+    assert.equal(staleCached.ok, true)
+    assert.equal(staleCached.stale, true)
+
+    delete process.env.DSH_QUOTA_BALANCE_TEST_KEY
+    time += 60_000
+    const staleMissingKey = await (await route.call()).json()
+    assert.equal(calls, 2)
+    assert.equal(staleMissingKey.ok, true)
+    assert.equal(staleMissingKey.stale, true)
+    assert.equal(staleMissingKey.ratio, 0.8)
+    assert.equal(staleMissingKey.fetchedAt, 5000)
+
+    process.env.DSH_QUOTA_BALANCE_TEST_KEY = 'test-balance-key'
+    time += 60_000
+    const recovered = await (await route.call()).json()
+    assert.equal(calls, 3)
+    assert.equal(recovered.ok, true)
+    assert.equal(recovered.stale, false)
+    assert.equal(recovered.ratio, 0.65)
+    assert.equal(recovered.fetchedAt, time)
+  } finally {
+    await route.dispose()
+    if (previousKey === undefined) delete process.env.DSH_QUOTA_BALANCE_TEST_KEY
+    else process.env.DSH_QUOTA_BALANCE_TEST_KEY = previousKey
+  }
+})
+
+test('package.json metadata points to BandieraRosa/dsh-quota-ring', async () => {
+  const { readFileSync } = await import('node:fs')
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.repository.url, 'git+https://github.com/BandieraRosa/dsh-quota-ring.git')
+  assert.equal(pkg.homepage, 'https://github.com/BandieraRosa/dsh-quota-ring#readme')
+  assert.equal(pkg.bugs.url, 'https://github.com/BandieraRosa/dsh-quota-ring/issues')
+  assert.equal(pkg.author, 'BandieraRosa')
+})

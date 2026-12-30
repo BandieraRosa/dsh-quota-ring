@@ -11,7 +11,7 @@
  * `require("react/jsx-runtime")`）。
  */
 import { build } from 'esbuild'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -44,30 +44,34 @@ mkdirSync(resolve(root, 'lib'), { recursive: true })
 
 // ---- 浏览器半身 ----
 const bodyOut = resolve(root, 'lib/_body.js')
-await build({
-  ...shared,
-  entryPoints: [resolve(root, 'src/client/index.jsx')],
-  outfile: bodyOut,
-})
+try {
+  await build({
+    ...shared,
+    entryPoints: [resolve(root, 'src/client/index.jsx')],
+    outfile: bodyOut,
+  })
 
-let body = readFileSync(bodyOut, 'utf8')
-body = body.replace(/^\/\/# sourceMappingURL=.*$/gm, '').trimEnd()
+  let body = readFileSync(bodyOut, 'utf8')
+  body = body.replace(/^\/\/# sourceMappingURL=.*$/gm, '').trimEnd()
 
-const wrapped = [
-  '',
-  'window.__ModuleLoader__.load({',
-  'id:' + JSON.stringify(pkg.name) + ',',
-  'factory:require=>{',
-  'var module={exports:{}};var exports=module.exports;',
-  'Object.defineProperty(exports,Symbol.toStringTag,{value:"Module"});',
-  body,
-  'return module.exports',
-  '}',
-  '});',
-  '',
-].join('\n')
+  const wrapped = [
+    '',
+    'window.__ModuleLoader__.load({',
+    'id:' + JSON.stringify(pkg.name) + ',',
+    'factory:require=>{',
+    'var module={exports:{}};var exports=module.exports;',
+    'Object.defineProperty(exports,Symbol.toStringTag,{value:"Module"});',
+    body,
+    'return module.exports',
+    '}',
+    '});',
+    '',
+  ].join('\n')
 
-writeFileSync(resolve(root, 'lib/client.js'), wrapped)
+  writeFileSync(resolve(root, 'lib/client.js'), wrapped)
+} finally {
+  rmSync(bodyOut, { force: true })
+}
 
 // ---- Host 半身 ----
 await build({
