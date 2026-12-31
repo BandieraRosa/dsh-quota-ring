@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { apply, MODELS_PATH } from '../src/index.js'
 
-const MODULES='/home/bandiera/.nvm/versions/node/v26.14.0/lib/node_modules/@deepseek-ai/dsh/node_modules'
+import { DSH_MODULES as MODULES } from './_dsh-modules.js'
 const { Context } = await import(MODULES+'/@deepseek-ai/cordis/lib/index.js')
 const { HostConnectionService } = await import(MODULES+'/@deepseek-ai/dsh-client-connection/lib/index.js')
 

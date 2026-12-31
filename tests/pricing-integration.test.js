@@ -4,7 +4,7 @@ import { apply } from '../src/index.js'
 import { createPricingStore } from '../src/client/pricing-store.js'
 import { formatModelName } from '../src/client/pricing.js'
 
-const MODULES='/home/bandiera/.nvm/versions/node/v26.14.0/lib/node_modules/@deepseek-ai/dsh/node_modules'
+import { DSH_MODULES as MODULES } from './_dsh-modules.js'
 const {Context}=await import(MODULES+'/@deepseek-ai/cordis/lib/index.js')
 const {HostConnectionService}=await import(MODULES+'/@deepseek-ai/dsh-client-connection/lib/index.js')
 

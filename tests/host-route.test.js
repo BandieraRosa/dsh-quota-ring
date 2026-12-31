@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { apply, BALANCE_PATH, QUOTA_PATH } from '../src/index.js'
+import { apply, BALANCE_PATH, parseCredentialsValue, QUOTA_PATH } from '../src/index.js'
+import { DSH_MODULES } from './_dsh-modules.js'
 
-const DSH_MODULES = '/home/bandiera/.nvm/versions/node/v26.14.0/lib/node_modules/@deepseek-ai/dsh/node_modules'
 const { Context } = await import(DSH_MODULES + '/@deepseek-ai/cordis/lib/index.js')
 const { HostConnectionService } = await import(
   DSH_MODULES + '/@deepseek-ai/dsh-client-connection/lib/index.js'
@@ -264,6 +264,32 @@ test('Bohrium balance route preserves last good reading as stale across failures
     if (previousKey === undefined) delete process.env.DSH_QUOTA_BALANCE_TEST_KEY
     else process.env.DSH_QUOTA_BALANCE_TEST_KEY = previousKey
   }
+})
+
+test('parseCredentialsValue scopes to refs, strips inline comments, preserves quoted #, and unwraps JSON', () => {
+  const sample = [
+    '# BOHRIUM_API_KEY: commented-out',
+    'sessions:',
+    '  BOHRIUM_API_KEY: wrong-section-value',
+    'refs:',
+    '  BOHRIUM_API_KEY: raw-token # trailing comment',
+    "  QUOTED_SINGLE: 'abc#123' # comment after single quote",
+    '  QUOTED_DOUBLE: "def#456" # comment after double quote',
+    '  JSON_KEY: \'{"key":"json-secret-value"}\'',
+    '  JSON_DOUBLE_KEY: "{\\"api_key\\":\\"double-json-value\\"}"',
+    'TOP_ONLY: top-fallback # note',
+  ].join('\n')
+
+  assert.equal(parseCredentialsValue(sample, 'BOHRIUM_API_KEY'), 'raw-token')
+  assert.equal(parseCredentialsValue(sample, 'QUOTED_SINGLE'), 'abc#123')
+  assert.equal(parseCredentialsValue(sample, 'QUOTED_DOUBLE'), 'def#456')
+  assert.equal(parseCredentialsValue(sample, 'JSON_KEY'), 'json-secret-value')
+  assert.equal(parseCredentialsValue(sample, 'JSON_DOUBLE_KEY'), 'double-json-value')
+  assert.equal(parseCredentialsValue(sample, 'TOP_ONLY'), 'top-fallback')
+  assert.equal(
+    parseCredentialsValue('sessions:\n  ONLY_OTHER: nope\n', 'ONLY_OTHER'),
+    undefined,
+  )
 })
 
 test('package.json metadata points to BandieraRosa/dsh-quota-ring', async () => {

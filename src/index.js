@@ -60,6 +60,89 @@ const TIMEOUT_MS = 15_000
 
 export const inject = ['connection']
 
+function stripInlineComment(raw) {
+  let inSingle = false
+  let inDouble = false
+  let escaped = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (inDouble) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inDouble = false
+      continue
+    }
+    if (inSingle) {
+      if (ch === "'") {
+        if (raw[i + 1] === "'") i++
+        else inSingle = false
+      }
+      continue
+    }
+    if (ch === '"') { inDouble = true; continue }
+    if (ch === "'") { inSingle = true; continue }
+    if (ch === '#' && (i === 0 || /\s/.test(raw[i - 1]))) {
+      return raw.slice(0, i).trim()
+    }
+  }
+  return raw.trim()
+}
+
+function unwrapCredentialRaw(raw) {
+  let value = stripInlineComment(raw)
+  if (!value) return undefined
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+    value = value.slice(1, -1).replaceAll("''", "'")
+  } else if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    try { value = JSON.parse(value) } catch { value = value.slice(1, -1) }
+  }
+  if (typeof value !== 'string') return undefined
+  value = value.trim()
+  if (!value) return undefined
+  if (value.startsWith('{')) {
+    try {
+      const obj = JSON.parse(value)
+      const key = obj?.key || obj?.api_key || obj?.apiKey
+      return typeof key === 'string' && key.trim() ? key.trim() : undefined
+    } catch { return undefined }
+  }
+  return value
+}
+
+/**
+ * Parse one key value from `.credentials.yaml` without pulling a YAML parser.
+ * Prioritizes entries inside the top-level `refs:` section, ignores comments
+ * and sibling sections, and strips unquoted inline `#` comments.
+ */
+export function parseCredentialsValue(text, envName) {
+  if (typeof text !== 'string' || !envName) return undefined
+  const prefix = envName + ':'
+  let section = null
+  let refsValue
+  let topValue
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const indent = line.length - line.trimStart().length
+    if (indent === 0) {
+      const headerMatch = /^([A-Za-z0-9_.-]+):\s*(?:#.*)?$/.exec(line)
+      if (headerMatch) {
+        section = headerMatch[1]
+        continue
+      }
+      section = null
+      if (topValue === undefined && trimmed.startsWith(prefix)) {
+        topValue = unwrapCredentialRaw(trimmed.slice(prefix.length))
+      }
+      continue
+    }
+    if (section === 'refs' && refsValue === undefined && trimmed.startsWith(prefix)) {
+      refsValue = unwrapCredentialRaw(trimmed.slice(prefix.length))
+    }
+  }
+  return refsValue !== undefined ? refsValue : topValue
+}
+
 /**
  * 从 credentials 文件里读 Bohrium Key。
  * DSH 把它存在 `refs.<NAME>` 下，值是 JSON 字符串或裸字符串，两种都兼容。
@@ -69,22 +152,7 @@ function readBohriumKey(envName) {
   try {
     const file = join(process.env.DSH_HOME || join(homedir(), '.dsh'), '.credentials.yaml')
     const text = readFileSync(file, 'utf8')
-    // 只做最小解析：找 `NAME: value` 这一行，避免为读一个键引入 yaml 依赖
-    const line = text.split('\n').find(l => l.trimStart().startsWith(envName + ':'))
-    if (!line) return undefined
-    let raw = line.slice(line.indexOf(':') + 1).trim()
-    if (!raw) return undefined
-    // 去掉 YAML 引号；若是 JSON 字符串再解一层
-    if ((raw.startsWith("'") && raw.endsWith("'")) || (raw.startsWith('"') && raw.endsWith('"'))) {
-      raw = raw.slice(1, -1)
-    }
-    if (raw.startsWith('{')) {
-      try {
-        const obj = JSON.parse(raw)
-        return obj.key || obj.api_key || obj.apiKey
-      } catch { return undefined }
-    }
-    return raw
+    return parseCredentialsValue(text, envName)
   } catch {
     return undefined
   }
